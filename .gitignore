@@ -3,3 +3,4 @@ node_modules/
 .deepeval/
 .env
 dist/
+.lancedb/

@@ -9,7 +9,7 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "check": "tsc --noEmit",
-    "test": "node --import tsx --test tests/memory.test.ts tests/retrieval.test.ts",
+    "test": "node --import tsx --test tests/memory.test.ts tests/retrieval.test.ts tests/lancedb.test.ts",
     "test:eval": "node --import tsx --test tests/evaluation.deepeval.ts"
   },
   "keywords": [],
@@ -25,6 +25,7 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
+    "@lancedb/lancedb": "^0.42.0",
     "@langchain/classic": "^1.0.62",
     "dotenv": "^18.0.10",
     "zod": "^4.6.7"

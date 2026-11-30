@@ -17,6 +17,7 @@ async function main(): Promise<void> {
             "Multiply that result by 2.",
             "Use keyword search to explain the distributive property of multiplication.",
             "Use semantic search to explain why reversing the order of factors doesn't change the product.",
+            "Use the persistent local LanceDB database to explain how regrouping factors affects their product.",
         ]) {
             const result = await ask(agent, input, threadId);
             logAgentResult(result, Date.now() - startTime);

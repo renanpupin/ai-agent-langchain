@@ -74,6 +74,12 @@ test("DeepEval evaluates retrieved context and grounded answers", {timeout: 300_
             expectedDocumentId: "commutative-property",
             expectedTool: "retrieve_math_semantically",
         },
+        {
+            input: "Use the persistent local LanceDB database to explain how regrouping factors affects their product.",
+            expectedOutput: "The associative property says regrouping factors does not change their product.",
+            expectedDocumentId: "associative-property",
+            expectedTool: "retrieve_math_from_lancedb",
+        },
     ];
     const documentsSchema = z.array(z.object({
         id: z.string(),
