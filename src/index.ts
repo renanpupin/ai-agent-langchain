@@ -1,14 +1,24 @@
 import "dotenv/config";
 
-import {runEvaluation} from "./evaluation/evaluate.js";
+import {randomUUID} from "node:crypto";
+import {agent} from "./agent/agent.js";
+import {ask} from "./agent/conversation.js";
+import {logAgentResult} from "./reporting/logger.js";
 
 async function main(): Promise<void> {
     console.log("🚀 Starting LangChain Agent...\n");
 
     const startTime = Date.now();
+    const threadId = randomUUID();
 
     try {
-        await runEvaluation(startTime);
+        for (const input of [
+            "What is 8 multiplied by 6?",
+            "Multiply that result by 2.",
+        ]) {
+            const result = await ask(agent, input, threadId);
+            logAgentResult(result, Date.now() - startTime);
+        }
         console.log("✅ Agent completed successfully!");
     } catch (error: unknown) {
         const duration = Date.now() - startTime;
@@ -22,6 +32,7 @@ async function main(): Promise<void> {
         } else {
             console.error("Error details:", error);
         }
+        process.exitCode = 1;
     }
 }
 

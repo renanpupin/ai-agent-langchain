@@ -11,7 +11,7 @@ export function logAgentResult(
     const usage = getTokenUsage(result);
     const cost = calculateCost(usage);
 
-    console.log("\n╔══════════ AGENT EXECUTION ══════════╗");
+    console.log("\n╔══════════ AGENT EXECUTION (CUMULATIVE) ══════════╗");
 
     console.log(`\n🤖 Modelo: ${MODEL_NAME}`);
     console.log(`⏱️ Duração: ${duration}ms`);
