@@ -3,9 +3,12 @@ import "dotenv/config";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {test} from "node:test";
+import {isToolMessage} from "@langchain/core/messages";
 import {EvaluationDataset, Golden} from "deepeval/dataset";
 import {DeepEvalCallbackHandler} from "deepeval/integrations/langchain";
-import {PlanAdherenceMetric, StepEfficiencyMetric, TaskCompletionMetric} from "deepeval/metrics";
+import {ContextualPrecisionMetric, FaithfulnessMetric, PlanAdherenceMetric, StepEfficiencyMetric, TaskCompletionMetric} from "deepeval/metrics";
+import {LLMTestCase} from "deepeval/test-case";
+import * as z from "zod";
 
 import {agent} from "../src/agent/agent.js";
 import {ask} from "../src/agent/conversation.js";
@@ -48,5 +51,63 @@ test("DeepEval evaluates each multiplication independently", {timeout: 300_000},
             assert.equal(metric.success, true, `${metric.name}: ${metric.reason ?? metric.error ?? "failed"}`);
         }
         assert.equal(result.success, true, `DeepEval failed for: ${result.input}`);
+    }
+});
+
+test("DeepEval evaluates retrieved context and grounded answers", {timeout: 300_000}, async () => {
+    const cases = [
+        {
+            input: "Use keyword search to explain the distributive property of multiplication.",
+            expectedOutput: "The distributive property says a × (b + c) = (a × b) + (a × c).",
+            expectedDocumentId: "distributive-property",
+            expectedTool: "retrieve_math_knowledge",
+        },
+        {
+            input: "Use semantic search: how do you multiply a number by a sum by handling each term separately?",
+            expectedOutput: "The distributive property says a × (b + c) = (a × b) + (a × c).",
+            expectedDocumentId: "distributive-property",
+            expectedTool: "retrieve_math_semantically",
+        },
+        {
+            input: "Use semantic search: does reversing the order of factors change their product?",
+            expectedOutput: "The commutative property says reversing the order of factors does not change their product.",
+            expectedDocumentId: "commutative-property",
+            expectedTool: "retrieve_math_semantically",
+        },
+    ];
+    const documentsSchema = z.array(z.object({
+        id: z.string(),
+        title: z.string(),
+        content: z.string(),
+    })).min(1);
+
+    for (const example of cases) {
+        const result = await ask(agent, example.input, randomUUID(), [
+            new DeepEvalCallbackHandler({name: "math-agent-rag", tags: ["langchain", "rag"]}),
+        ]);
+        const toolMessage = result.messages.find(message =>
+            isToolMessage(message) && message.name === example.expectedTool,
+        );
+        assert.ok(toolMessage, `The agent must call ${example.expectedTool}`);
+        assert.ok(typeof toolMessage.content === "string", "The retrieval tool must return text");
+        const documents = documentsSchema.parse(JSON.parse(toolMessage.content));
+        assert.equal(documents[0].id, example.expectedDocumentId, "The relevant document must rank first");
+
+        const answer = result.messages.at(-1)?.content;
+        assert.ok(typeof answer === "string", "The agent must return a text answer");
+        const testCase = new LLMTestCase({
+            input: example.input,
+            actualOutput: answer,
+            expectedOutput: example.expectedOutput,
+            retrievalContext: documents.map(document => document.content),
+        });
+
+        for (const metric of [
+            new ContextualPrecisionMetric({threshold: 0.7}),
+            new FaithfulnessMetric({threshold: 0.7}),
+        ]) {
+            await metric.measure(testCase);
+            assert.equal(metric.isSuccessful(), true, `${metric.name}: ${metric.reason ?? metric.error ?? "failed"}`);
+        }
     }
 });

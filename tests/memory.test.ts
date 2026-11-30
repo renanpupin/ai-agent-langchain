@@ -5,6 +5,7 @@ import {FakeListChatModel} from "@langchain/core/utils/testing";
 
 import {createMathAgent} from "../src/agent/create-agent.js";
 import {ask} from "../src/agent/conversation.js";
+import {FakeMathEmbeddings} from "./fake-embeddings.js";
 
 class RecordingModel extends FakeListChatModel {
     readonly inputs: BaseMessage[][] = [];
@@ -23,7 +24,7 @@ test("conversation history is shared within a thread and isolated across threads
     const model = new RecordingModel({
         responses: ["48"],
     });
-    const agent = createMathAgent(model);
+    const agent = createMathAgent(model, new FakeMathEmbeddings());
 
     const first = await ask(agent, "What is 8 multiplied by 6?", "thread-a");
     const second = await ask(agent, "Multiply that result by 2.", "thread-a");
