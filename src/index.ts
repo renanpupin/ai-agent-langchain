@@ -15,6 +15,7 @@ async function main(): Promise<void> {
         for (const input of [
             "What is 8 multiplied by 6?",
             "Multiply that result by 2.",
+            "Explain the distributive property of multiplication.",
         ]) {
             const result = await ask(agent, input, threadId);
             logAgentResult(result, Date.now() - startTime);
