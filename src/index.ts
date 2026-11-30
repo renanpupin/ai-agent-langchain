@@ -4,7 +4,8 @@ import {createAgent, tool} from "langchain";
 import * as z from "zod";
 import {DeepEvalCallbackHandler} from "deepeval/integrations/langchain";
 import {EvaluationDataset, Golden} from "deepeval/dataset";
-import {TaskCompletionMetric} from "deepeval/metrics";
+import {PlanAdherenceMetric, StepEfficiencyMetric, TaskCompletionMetric} from "deepeval/metrics";
+import {updateCurrentSpan} from "deepeval/tracing";
 
 // ─────────────────────────────────────────────
 // 1. CONFIGURAÇÃO DE CUSTOS
@@ -22,7 +23,7 @@ const PRICE_OUTPUT_PER_1M = 0; // USD
 // ─────────────────────────────────────────────
 
 const multiplySchema = z.object({
-    result: z.object({ a: z.number(), b: z.number() }).describe("The result of the calculation"),
+    result: z.object({a: z.number(), b: z.number()}).describe("The result of the calculation"),
 });
 
 // ─────────────────────────────────────────────
@@ -31,6 +32,10 @@ const multiplySchema = z.object({
 
 const multiplyTool = tool(
     (input) => {
+        updateCurrentSpan({
+            metadata: {operation: "multiply"},
+        });
+
         return input.result.a * input.result.b;
     },
     {
@@ -177,8 +182,6 @@ async function main(): Promise<void> {
     const startTime = Date.now();
 
     try {
-        const handler = new DeepEvalCallbackHandler({});
-
         const inputs = ["What is 8 multiplied by 6?", "What is 7 multiplied by 9?"]
 
         const ask = (inputContent: string) =>
@@ -191,7 +194,13 @@ async function main(): Promise<void> {
                         },
                     ]
                 },
-                {callbacks: [handler]},
+                {
+                    callbacks: [new DeepEvalCallbackHandler({
+                        name: "math-agent",
+                        tags: ["langchain", "math"],
+                        metadata: {team: "support"},
+                    })]
+                },
             );
 
         // Goldens are the inputs you want to evaluate.
@@ -201,7 +210,11 @@ async function main(): Promise<void> {
 
         // The `TaskCompletionMetric` is passed into the `evalsIterator`.
         for await (const golden of dataset.evalsIterator({
-            metrics: [new TaskCompletionMetric()],
+            metrics: [
+                new TaskCompletionMetric(),
+                new StepEfficiencyMetric(),
+                new PlanAdherenceMetric(),
+            ],
         })) {
             const result = await ask((golden as Golden).input);
 
