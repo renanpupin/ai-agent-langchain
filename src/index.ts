@@ -1,7 +1,10 @@
-
 import "dotenv/config";
-import { createAgent, tool } from "langchain";
+
+import {createAgent, tool} from "langchain";
 import * as z from "zod";
+import {DeepEvalCallbackHandler} from "deepeval/integrations/langchain";
+import {EvaluationDataset, Golden} from "deepeval/dataset";
+import {TaskCompletionMetric} from "deepeval/metrics";
 
 // ─────────────────────────────────────────────
 // 1. CONFIGURAÇÃO DE CUSTOS
@@ -18,23 +21,23 @@ const PRICE_OUTPUT_PER_1M = 0; // USD
 // 2. SCHEMA DA TOOL
 // ─────────────────────────────────────────────
 
-const weatherSchema = z.object({
-    city: z.string().describe("The city to get the weather for"),
+const multiplySchema = z.object({
+    result: z.object({ a: z.number(), b: z.number() }).describe("The result of the calculation"),
 });
 
 // ─────────────────────────────────────────────
 // 3. TOOL
 // ─────────────────────────────────────────────
 
-const getWeather = tool(
+const multiplyTool = tool(
     (input) => {
-        return `It's always sunny in ${input.city}!`;
+        return input.result.a * input.result.b;
     },
     {
-        name: "get_weather",
-        description: "Get the weather for a given city",
-        schema: weatherSchema,
-    }
+        name: "multiply",
+        description: "Multiply two numbers.",
+        schema: multiplySchema,
+    },
 );
 
 // ─────────────────────────────────────────────
@@ -43,7 +46,8 @@ const getWeather = tool(
 
 const agent = createAgent({
     model: MODEL_NAME,
-    tools: [getWeather],
+    tools: [multiplyTool],
+    systemPrompt: "Be concise.",
 });
 
 // ─────────────────────────────────────────────
@@ -173,18 +177,40 @@ async function main(): Promise<void> {
     const startTime = Date.now();
 
     try {
-        const result = await agent.invoke({
-            messages: [
+        const handler = new DeepEvalCallbackHandler({});
+
+        const inputs = ["What is 8 multiplied by 6?", "What is 7 multiplied by 9?"]
+
+        const ask = (inputContent: string) =>
+            agent.invoke(
                 {
-                    role: "user",
-                    content: "What's the weather in San Francisco?",
+                    messages: [
+                        {
+                            role: "user",
+                            content: inputContent,
+                        },
+                    ]
                 },
-            ],
+                {callbacks: [handler]},
+            );
+
+        // Goldens are the inputs you want to evaluate.
+        const dataset = new EvaluationDataset({
+            goldens: inputs.map(input => new Golden({input})),
         });
 
-        const duration = Date.now() - startTime;
+        // The `TaskCompletionMetric` is passed into the `evalsIterator`.
+        for await (const golden of dataset.evalsIterator({
+            metrics: [new TaskCompletionMetric()],
+        })) {
+            const result = await ask((golden as Golden).input);
 
-        logAgentResult(result, duration);
+            const duration = Date.now() - startTime;
+
+            logAgentResult(result, duration);
+
+            console.log("✅ Ask finished!");
+        }
 
         console.log("✅ Agent completed successfully!");
     } catch (error: unknown) {
