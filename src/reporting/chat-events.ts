@@ -21,7 +21,7 @@ type EventSink = (event: ChatEvent) => void;
 
 const knownTools = new Set([
     "multiply", "save_annotation", "retrieve_math_knowledge",
-    "retrieve_math_semantically", "retrieve_math_from_lancedb",
+    "retrieve_math_semantically", "retrieve_math_from_lancedb", "retrieve_math_agentically",
 ]);
 const safeToolName = (name: string) => knownTools.has(name) ? name : "unknown";
 const isLimit = (error: unknown) => error instanceof Error && (

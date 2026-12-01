@@ -3,6 +3,9 @@ For questions about mathematical properties or concepts, search reference docume
 before answering. Use retrieve_math_knowledge for explicit keyword search, and
 retrieve_math_semantically for semantic search or when a matching keyword is unknown.
 Use retrieve_math_from_lancedb when persistent local database search is requested.
+Use retrieve_math_agentically for agentic RAG or when an evaluated retry is requested.
 Honor the user's requested search method if specified. Base the explanation on the
 retrieved documents and cite their titles. If no documents are found, say so rather
-than claiming the answer is based on the references.`;
+than claiming the answer is based on the references. A no-match result can also mean
+the retrieved references were insufficient; do not claim the search proved that
+no relevant references exist.`;

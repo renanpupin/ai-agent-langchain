@@ -13,7 +13,7 @@ The project brings together these concepts:
 - **Tracing:** The DeepEval LangChain callback captures agent execution traces
   during evaluations, including model and tool interactions. The multiplication
   tool also adds operation metadata to the current span when tracing is active.
-- **Retrieval-augmented generation (RAG):** Three tools search the same local
+- **Retrieval-augmented generation (RAG):** Four tools search the same local
   math reference documents before the agent explains a concept.
   `retrieve_math_knowledge` matches predefined keywords without embedding API
   calls; it cannot find paraphrases that lack those keywords.
@@ -26,6 +26,8 @@ The project brings together these concepts:
   `retrieve_math_from_lancedb` uses the embedded local LanceDB database to
   persist vectors across restarts without Docker. It creates its index on the
   first request and uses cosine similarity with the same threshold.
+  `retrieve_math_agentically` evaluates keyword-search coverage and optionally
+  reformulates once; see [Agentic RAG](docs/agentic-rag.md) for limitations.
   References are separate from conversation memory.
 - **Evaluations:** DeepEval evaluates independent test cases using task
   completion, step efficiency, and plan adherence metrics. RAG evaluations
@@ -61,7 +63,7 @@ an authenticated production deployment. API keys stay on the server.
 
 ### Retrieved sources
 
-When any of the three retrieval tools actually returns documents, the chat
+When a retrieval tool actually returns documents, the chat
 shows their titles and IDs under the corresponding response or approval. A
 review continuation shows only documents retrieved during that review; sources
 retrieved before approval remain with the earlier message. Multiple results
@@ -138,6 +140,15 @@ To try it, introduce a distinctive fact, then send at least six more messages
 and ask the model to recall that fact. Responses vary; for a deterministic check
 run `node --import tsx --test tests/context-window.test.ts`.
 
+### Agentic retrieval
+
+Ask the chat to use **agentic RAG** to explain how to expand brackets. The
+`retrieve_math_agentically` tool searches the keyword index, checks a
+deterministic coverage heuristic and can reformulate once. Its sources appear
+under the response. The model may choose a different tool; inspect the terminal
+events to confirm which tool ran. This is not a model-based relevance judge;
+see [Agentic RAG](docs/agentic-rag.md) for the behavior and limitations.
+
 ### Regression evaluations
 
 `npm run test:regression` runs a deterministic offline suite and prints results
@@ -146,6 +157,28 @@ API guardrails, and HITL approval and rejection using a scripted model and fake
 embeddings. It does **not** evaluate real-model tool selection or answer quality.
 `npm run test:eval` runs the separate DeepEval evaluations against real models;
 it requires credentials and may incur costs.
+
+### Structured output
+
+Run the opt-in CLI example:
+
+```bash
+npm run structured -- "What is 8 multiplied by 6?"
+```
+
+The regular agent runs first; a second model call converts its answer into a
+Zod-validated object with `result` (string or null), `explanation`, and
+`sourceIds`. IDs are checked against sources actually retrieved during that
+execution; invented IDs cause an error. The command prints those sources
+separately. Validation ensures the shape and source membership, not arithmetic
+correctness or faithfulness. Malformed results fail explicitly; there is no
+silent fallback. An approval interrupt is not resumed by this command: use
+the web chat for actions requiring human review.
+
+This example uses the configured model and makes an additional model call,
+which can incur costs. It uses a fresh in-memory thread and does not change the
+normal chat response format. As with other CLI examples, the chat API's
+input/output PII guardrails do not apply.
 
 ### Execution metrics
 
@@ -183,6 +216,7 @@ model and relevant configuration; otherwise the LanceDB tool reports an error.
 | --- | --- |
 | `npm install` | Install project dependencies. |
 | `npm run dev` | Run the memory and three retrieval examples from TypeScript. |
+| `npm run structured -- "question"` | Run an agent question and print a validated structured answer. |
 | `npm run ui:api` | Start the local chat API on port 3001. |
 | `npm run ui:dev` | Start the chat UI on port 5173; requires the API. |
 | `npm run ui:build` | Build the chat UI into `ui/dist/`. |

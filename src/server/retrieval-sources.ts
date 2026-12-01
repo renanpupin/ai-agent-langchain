@@ -6,7 +6,7 @@ import * as z from "zod";
 export type RetrievalSource = {id: string; title: string};
 
 const retrievalTools = new Set([
-    "retrieve_math_knowledge", "retrieve_math_semantically", "retrieve_math_from_lancedb",
+    "retrieve_math_knowledge", "retrieve_math_semantically", "retrieve_math_from_lancedb", "retrieve_math_agentically",
 ]);
 const documentsSchema = z.array(z.object({
     id: z.string().min(1),
