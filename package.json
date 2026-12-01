@@ -14,7 +14,8 @@
     "ui:preview": "vite preview ui --config ui/vite.config.ts",
     "ui:check": "tsc -p ui/tsconfig.json",
     "check": "tsc --noEmit",
-    "test": "node --import tsx --test tests/memory.test.ts tests/retrieval.test.ts tests/lancedb.test.ts tests/server.test.ts tests/hitl.test.ts tests/guardrails.test.ts tests/chat-events.test.ts",
+    "test": "node --import tsx --test tests/memory.test.ts tests/retrieval.test.ts tests/lancedb.test.ts tests/server.test.ts tests/hitl.test.ts tests/guardrails.test.ts tests/chat-events.test.ts tests/content-guardrails.test.ts tests/chat-sources.test.ts tests/context-window.test.ts tests/regression.eval.test.ts tests/run-metrics.test.ts",
+    "test:regression": "node --import tsx --test tests/regression.eval.test.ts",
     "test:eval": "node --import tsx --test tests/evaluation.deepeval.ts"
   },
   "keywords": [],

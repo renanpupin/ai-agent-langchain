@@ -1,6 +1,10 @@
 import {randomUUID} from "node:crypto";
 import Fastify from "fastify";
 import * as z from "zod";
+import {annotationInputSchema, SAVE_ANNOTATION_TOOL_NAME} from "../agent/tools/save-annotation.js";
+import {detectSensitiveContent, redactSensitiveContent} from "./content-guardrails.js";
+import type {RetrievalSource} from "./retrieval-sources.js";
+import type {RunMetrics} from "../reporting/run-metrics.js";
 
 const reviewSchema = z.object({
     sessionId: z.uuid(),
@@ -21,10 +25,11 @@ export interface AgentApproval {
     description: string;
 }
 
-export type AgentOutcome =
+export type AgentOutcome = (
     | {kind: "answer"; answer: string}
     | {kind: "partial"; saved: boolean; message: string}
-    | ({kind: "approval"} & AgentApproval);
+    | ({kind: "approval"} & AgentApproval)
+) & {sources?: RetrievalSource[]; metrics?: RunMetrics};
 
 type HandlerResult = string | AgentOutcome;
 type ChatHandler = (message: string, sessionId: string) => Promise<HandlerResult>;
@@ -45,6 +50,7 @@ export function createChatServer(chat: ChatHandler, review?: ReviewHandler) {
             toolName: string;
             args: Record<string, unknown>;
             description: string;
+            blockedByGuardrail?: boolean;
         };
     }>();
 
@@ -71,26 +77,57 @@ export function createChatServer(chat: ChatHandler, review?: ReviewHandler) {
         const state = sessions.get(sessionId);
         if (!state) throw new Error("Session disappeared while processing a request");
         const outcome: AgentOutcome = typeof result === "string" ? {kind: "answer", answer: result} : result;
+        const protectOutput = (text: string) => {
+            const redacted = redactSensitiveContent(text);
+            if (redacted.types.length === 0) return text;
+            console.info(JSON.stringify({event: "guardrail.output_redacted", types: redacted.types}));
+            return `[Guardrail: sensitive content was redacted.]\n\n${redacted.text}`;
+        };
+        const sources = outcome.sources?.map(({id, title}) => ({
+            id: protectOutput(id),
+            title: protectOutput(title),
+        }));
+        const sourceField = sources?.length ? {sources} : {};
+        const metricsField = outcome.metrics ? {metrics: outcome.metrics} : {};
         if (outcome.kind === "answer") {
             state.pending = undefined;
-            return {answer: outcome.answer};
+            return {answer: protectOutput(outcome.answer), ...sourceField, ...metricsField};
         }
         if (outcome.kind === "partial") {
             state.pending = undefined;
-            return {partial: {saved: outcome.saved, message: outcome.message}};
+            return {partial: {saved: outcome.saved, message: protectOutput(outcome.message)}, ...sourceField, ...metricsField};
         }
         if (!outcome.interruptId || !outcome.toolCallId || !outcome.toolName || !outcome.description) {
             throw new Error("Agent returned an incomplete approval request");
         }
+        if (outcome.toolName !== SAVE_ANNOTATION_TOOL_NAME) {
+            throw new Error("Agent returned an unsupported approval request");
+        }
+        const approvalArgs = annotationInputSchema.parse(outcome.args);
+        const description = redactSensitiveContent(outcome.description);
+        const annotation = redactSensitiveContent(approvalArgs.annotation);
+        const blockedByGuardrail = description.types.length > 0 || annotation.types.length > 0;
+        if (blockedByGuardrail) {
+            console.info(JSON.stringify({
+                event: "guardrail.approval_blocked",
+                types: [...new Set([...description.types, ...annotation.types])],
+            }));
+        }
         const approvalId = randomUUID();
-        state.pending = {...outcome, approvalId};
+        state.pending = {
+            interruptId: outcome.interruptId, toolCallId: outcome.toolCallId, toolName: outcome.toolName,
+            args: outcome.args, description: outcome.description, approvalId, blockedByGuardrail,
+        };
         return {
             approval: {
                 approvalId,
                 toolName: outcome.toolName,
-                args: outcome.args,
-                description: outcome.description,
+                args: {...approvalArgs, annotation: annotation.text},
+                description: description.text,
+                ...(blockedByGuardrail ? {blockedByGuardrail: true} : {}),
             },
+            ...sourceField,
+            ...metricsField,
         };
     };
 
@@ -112,6 +149,13 @@ export function createChatServer(chat: ChatHandler, review?: ReviewHandler) {
         }
         if (session.pending) {
             return reply.code(409).send({error: "Resolve the pending approval before sending another message"});
+        }
+        const sensitiveTypes = detectSensitiveContent(message);
+        if (sensitiveTypes.length > 0) {
+            console.info(JSON.stringify({event: "guardrail.input_blocked", types: sensitiveTypes}));
+            return reply.code(422).send({
+                error: "Message blocked by the input guardrail: remove email addresses and payment card numbers before retrying.",
+            });
         }
         session.busy = true;
         try {
@@ -144,9 +188,12 @@ export function createChatServer(chat: ChatHandler, review?: ReviewHandler) {
         if (!review) {
             return reply.code(503).send({error: "Approval handling is unavailable"});
         }
+        if (session.pending.blockedByGuardrail && decision === "approve") {
+            return reply.code(422).send({error: "This action contains sensitive content and cannot be approved. Reject it to continue."});
+        }
         session.busy = true;
         try {
-            const {approvalId: _approvalId, ...approval} = session.pending;
+            const {approvalId: _approvalId, blockedByGuardrail: _blockedByGuardrail, ...approval} = session.pending;
             return presentOutcome(sessionId, await review(sessionId, approval, decision));
         } catch (error) {
             request.log.error({err: error}, "Agent approval failed");

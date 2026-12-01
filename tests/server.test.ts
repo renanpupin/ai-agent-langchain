@@ -144,6 +144,7 @@ test("review API reports an already-saved side effect when response generation i
         headers: {"content-type": "application/json"},
         body: JSON.stringify(data),
     });
+
     const {sessionId} = await (await post("/api/sessions", {})).json();
     const {approval} = await (await post("/api/chat", {sessionId, message: "save it"})).json();
     const response = await post("/api/review", {sessionId, approvalId: approval.approvalId, decision: "approve"});
@@ -154,4 +155,90 @@ test("review API reports an already-saved side effect when response generation i
         },
     });
     assert.equal((await post("/api/chat", {sessionId, message: "continue"})).status, 200);
+});
+
+test("input guardrail blocks detected emails and cards before invoking the agent", async t => {
+    const calls: string[] = [];
+    const server = createChatServer(async message => {
+        calls.push(message);
+        return "ok";
+    });
+    const url = await server.listen({port: 0, host: "127.0.0.1"});
+    t.after(() => server.close());
+    const post = (path: string, data: unknown) => fetch(`${url}${path}`, {
+        method: "POST",
+        headers: {"content-type": "application/json"},
+        body: JSON.stringify(data),
+    });
+    const {sessionId} = await (await post("/api/sessions", {})).json();
+    for (const message of ["email me at test@example.com", "card 4111 1111 1111 1111"]) {
+        const response = await post("/api/chat", {sessionId, message});
+        assert.equal(response.status, 422);
+        assert.match((await response.json()).error, /input guardrail/);
+    }
+    assert.deepEqual(calls, []);
+    assert.equal((await post("/api/chat", {sessionId, message: "What is 8 times 6?"})).status, 200);
+    assert.deepEqual(calls, ["What is 8 times 6?"]);
+});
+
+test("output guardrail redacts answer and review response without exposing detected values", async t => {
+    const server = createChatServer(
+        async message => message === "save"
+            ? {
+                kind: "approval",
+                interruptId: "interrupt-1",
+                toolCallId: "tool-1",
+                toolName: "save_annotation",
+                args: {annotation: "safe note"},
+                description: "Review this note",
+            }
+            : {kind: "answer", answer: "Contact test@example.com or card 4111 1111 1111 1111."},
+        async () => ({kind: "answer", answer: "Contact review@example.com."}),
+    );
+    const url = await server.listen({port: 0, host: "127.0.0.1"});
+    t.after(() => server.close());
+    const post = (path: string, data: unknown) => fetch(`${url}${path}`, {
+        method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(data),
+    });
+    const {sessionId} = await (await post("/api/sessions", {})).json();
+    const answer = await (await post("/api/chat", {sessionId, message: "hello"})).json();
+    assert.match(answer.answer, /Guardrail.*redacted/);
+    assert.match(answer.answer, /\[REDACTED_EMAIL\]/);
+    assert.match(answer.answer, /\[REDACTED_CREDIT_CARD\]/);
+    assert.doesNotMatch(JSON.stringify(answer), /test@example\.com|4111/);
+    const {approval} = await (await post("/api/chat", {sessionId, message: "save"})).json();
+    const review = await (await post("/api/review", {sessionId, approvalId: approval.approvalId, decision: "approve"})).json();
+    assert.match(review.answer, /\[REDACTED_EMAIL\]/);
+    assert.doesNotMatch(JSON.stringify(review), /review@example\.com/);
+});
+
+test("sensitive approval content is redacted and can only be rejected", async t => {
+    const decisions: string[] = [];
+    const server = createChatServer(
+        async () => ({
+            kind: "approval", interruptId: "i", toolCallId: "t", toolName: "save_annotation",
+            args: {annotation: "Send to test@example.com"},
+            description: "Review note",
+        }),
+        async (_session, approval, decision) => {
+            decisions.push(decision);
+            assert.equal(approval.args.annotation, "Send to test@example.com");
+            return {kind: "answer", answer: "Rejected."};
+        },
+    );
+    const url = await server.listen({port: 0, host: "127.0.0.1"});
+    t.after(() => server.close());
+    const post = (path: string, data: unknown) => fetch(`${url}${path}`, {
+        method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(data),
+    });
+    const {sessionId} = await (await post("/api/sessions", {})).json();
+    const {approval} = await (await post("/api/chat", {sessionId, message: "save note"})).json();
+    assert.equal(approval.blockedByGuardrail, true);
+    assert.match(approval.args.annotation, /\[REDACTED_EMAIL\]/);
+    assert.doesNotMatch(JSON.stringify(approval), /test@example\.com/);
+    assert.equal((await post("/api/review", {sessionId, approvalId: approval.approvalId, decision: "approve"})).status, 422);
+    assert.deepEqual(decisions, []);
+    assert.equal((await post("/api/review", {sessionId, approvalId: approval.approvalId, decision: "reject"})).status, 200);
+    assert.deepEqual(decisions, ["reject"]);
+    assert.equal((await post("/api/review", {sessionId, approvalId: approval.approvalId, decision: "reject"})).status, 409);
 });

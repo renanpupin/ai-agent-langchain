@@ -59,6 +59,20 @@ finishes; streaming and tool-call visualization are not enabled. The API and
 development UI bind to localhost and are intended for local use only, not as
 an authenticated production deployment. API keys stay on the server.
 
+### Retrieved sources
+
+When any of the three retrieval tools actually returns documents, the chat
+shows their titles and IDs under the corresponding response or approval. A
+review continuation shows only documents retrieved during that review; sources
+retrieved before approval remain with the earlier message. Multiple results
+with the same document ID are listed once per execution. No source list is
+shown when retrieval returns nothing or no retrieval tool is run. Sources
+come from successful tool results, not from claims in the model's answer or
+the accumulated checkpoint, and retrieval queries and document contents are
+not included in the source list. This list indicates what was retrieved, not
+that the answer is faithful to those documents. Source labels also pass the
+chat output guardrail.
+
 ### Tool activity and guardrails
 
 The API terminal prints JSON events for each chat or approval execution, grouped
@@ -80,6 +94,72 @@ Events are shown in the **API terminal**, not in the chat interface, and arrive
 as execution progresses. They omit prompts, responses, tool arguments, tool
 outputs, session IDs, and error details. Other existing error logs and tracing
 systems may still include sensitive information; protect their output separately.
+
+### Chat input and output guardrails
+
+The local chat API checks text for email addresses and payment card numbers
+using LangChain's built-in detectors. Input containing a detected value is
+rejected with HTTP 422 before invoking the agent; remove it and retry. The
+detected values are not included in the error or guardrail events. Final chat
+and review text is returned with detected values replaced by
+`[REDACTED_EMAIL]` or `[REDACTED_CREDIT_CARD]` and a visible notice. Normal
+math messages and answers are not modified.
+
+If a generated approval request contains detected values, the preview is
+redacted and approval is disabled on both the UI and API. Reject it to resume
+the conversation without performing the action. Other approval requests keep
+their normal approve/reject behavior.
+
+Try sending `Contact me at test@example.com`: the chat shows a guardrail error
+and the API terminal logs `guardrail.input_blocked`. To exercise output
+redaction, ask the agent to repeat that address without including it literally
+in the input; model responses can vary. The terminal logs
+`guardrail.output_redacted` when an answer is changed.
+
+These are illustrative **API boundary** checks, not comprehensive PII
+protection: the built-in email and card detectors can miss formats or flag
+non-sensitive text. The card detector checks a limited number format and Luhn
+checksum. The browser has already received the input, and model-generated
+content may already have reached the provider, checkpoints, callbacks, or
+other logs before the output check. Tool arguments and tool results are not
+generally inspected; only displayed approval previews are guarded as described
+above. The CLI and direct agent invocations bypass these API checks.
+
+### Conversation context window
+
+The agent sends the six most recent user turns to the model, including each
+turn's tool calls and results. The system prompt is preserved. Earlier turns
+remain in the in-memory checkpoint but are not sent to the model, so the model
+may forget details from them. This is a turn-count limit, not a token budget:
+one large turn can still exceed the model's context limit. It does not summarize
+or persist history; restart still clears memory.
+
+To try it, introduce a distinctive fact, then send at least six more messages
+and ask the model to recall that fact. Responses vary; for a deterministic check
+run `node --import tsx --test tests/context-window.test.ts`.
+
+### Regression evaluations
+
+`npm run test:regression` runs a deterministic offline suite and prints results
+by category. It covers tool wiring, validation, keyword and semantic retrieval,
+API guardrails, and HITL approval and rejection using a scripted model and fake
+embeddings. It does **not** evaluate real-model tool selection or answer quality.
+`npm run test:eval` runs the separate DeepEval evaluations against real models;
+it requires credentials and may incur costs.
+
+### Execution metrics
+
+Each chat or approval response shows execution duration, observed model calls,
+input/output tokens and an estimated model cost. Approval and resume are
+measured separately; human waiting time is excluded. Usage is summed only for
+calls in that execution, not previous checkpoint messages. If a provider omits
+usage, token totals are marked partial or unavailable. Cost is unavailable
+unless all calls report usage and both USD-per-million token prices in
+`src/config.ts` are positive; the default prices are placeholders. Estimates
+exclude embeddings, evaluation judges, provider-specific discounts and other
+charges. Failed model calls count toward the total but have unknown usage.
+Use the provider's billing for actual costs. Runs that fail without an answer
+still report duration through the terminal events, not in the chat.
 
 ## Project commands
 
@@ -113,4 +193,5 @@ model and relevant configuration; otherwise the LanceDB tool reports an error.
 | `npm run check` | Type-check the application without emitting files. |
 | `npx tsc -p tsconfig.tests.json` | Type-check the application and tests. |
 | `npm test` | Test memory, retrieval, and the local chat API with fake models and no API calls. |
+| `npm run test:regression` | Run the offline regression scorecard with scripted models. |
 | `npm run test:eval` | Run DeepEval against the real agent, embeddings, and judge; fails when an answer, retrieval, or metric fails. Results can vary between runs. |

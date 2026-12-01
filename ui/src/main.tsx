@@ -18,7 +18,66 @@ type Approval = {
     toolName: string;
     args: {annotation: string};
     description: string;
+    blockedByGuardrail?: boolean;
 };
+type Source = {id: string; title: string};
+type Metrics = {
+    durationMs: number;
+    modelCalls: number;
+    measuredModelCalls: number;
+    inputTokens: number | null;
+    outputTokens: number | null;
+    estimatedCostUsd: number | null;
+};
+
+function getMetrics(data: object): Metrics | null {
+    if (!("metrics" in data) || typeof data.metrics !== "object" || data.metrics === null) return null;
+    const m = data.metrics;
+    const numberOrNull = (value: unknown) => value === null || (typeof value === "number" && Number.isFinite(value));
+    if (!("durationMs" in m) || typeof m.durationMs !== "number"
+        || !("modelCalls" in m) || typeof m.modelCalls !== "number"
+        || !("measuredModelCalls" in m) || typeof m.measuredModelCalls !== "number"
+        || !("inputTokens" in m) || !numberOrNull(m.inputTokens)
+        || !("outputTokens" in m) || !numberOrNull(m.outputTokens)
+        || !("estimatedCostUsd" in m) || !numberOrNull(m.estimatedCostUsd)) return null;
+    return {
+        durationMs: m.durationMs, modelCalls: m.modelCalls, measuredModelCalls: m.measuredModelCalls,
+        inputTokens: typeof m.inputTokens === "number" ? m.inputTokens : null,
+        outputTokens: typeof m.outputTokens === "number" ? m.outputTokens : null,
+        estimatedCostUsd: typeof m.estimatedCostUsd === "number" ? m.estimatedCostUsd : null,
+    };
+}
+
+function ExecutionMetrics({metrics}: {metrics: Metrics | null}) {
+    if (!metrics) return null;
+    const incomplete = metrics.measuredModelCalls < metrics.modelCalls;
+    return (
+        <section className="execution-metrics" aria-label="Execution metrics">
+            <strong>Execution</strong>
+            <div>Duration: {(metrics.durationMs / 1000).toFixed(2)} s · Model calls: {metrics.modelCalls}</div>
+            <div>Tokens {incomplete ? "(partial)" : ""}: {metrics.inputTokens ?? "unavailable"} input / {metrics.outputTokens ?? "unavailable"} output</div>
+            <div>Estimated model cost: {metrics.estimatedCostUsd === null ? "unavailable" : `$${metrics.estimatedCostUsd.toFixed(8)}`} (excludes embeddings)</div>
+        </section>
+    );
+}
+
+function getSources(data: object): Source[] {
+    if (!("sources" in data) || !Array.isArray(data.sources)) return [];
+    return data.sources.filter((source: unknown): source is Source =>
+        typeof source === "object" && source !== null
+        && "id" in source && typeof source.id === "string"
+        && "title" in source && typeof source.title === "string");
+}
+
+function Sources({sources}: {sources: Source[]}) {
+    if (!sources.length) return null;
+    return (
+        <section className="sources" aria-label="Retrieved sources">
+            <strong>Retrieved sources</strong>
+            <ul>{sources.map(source => <li key={source.id}>{source.title} <span>({source.id})</span></li>)}</ul>
+        </section>
+    );
+}
 
 function MarkdownText() {
     return <MarkdownTextPrimitive />;
@@ -44,13 +103,11 @@ function Chat() {
     const session = useRef<Promise<string> | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [approval, setApproval] = useState<Approval | null>(null);
-    const [reviewResult, setReviewResult] = useState<string | null>(null);
     const [reviewing, setReviewing] = useState(false);
     const adapter = useMemo<ChatModelAdapter>(() => ({
         async run({messages, abortSignal}) {
             setError(null);
             setApproval(null);
-            setReviewResult(null);
             try {
                 if (!session.current) {
                     session.current = post("/api/sessions", {}).then(data => {
@@ -75,11 +132,14 @@ function Chat() {
                     throw new Error("Invalid response from the agent");
                 }
                 if ("answer" in data && typeof data.answer === "string") {
-                    return {content: [{type: "text", text: data.answer}]};
+                    return {content: [{type: "text", text: data.answer}], metadata: {custom: {sources: getSources(data), metrics: getMetrics(data)}}};
                 }
                 if ("approval" in data && isApproval(data.approval)) {
                     setApproval(data.approval);
-                    return {content: [{type: "text", text: "This annotation is waiting for your approval."}]};
+                    return {
+                        content: [{type: "text", text: "This annotation is waiting for your approval."}],
+                        metadata: {custom: {sources: getSources(data), metrics: getMetrics(data)}},
+                    };
                 }
                 throw new Error("Invalid response from the agent");
             } catch (error) {
@@ -105,18 +165,26 @@ function Chat() {
             if (typeof data !== "object" || data === null) {
                 throw new Error("Invalid response from approval");
             }
+            const sources = getSources(data);
+            let text: string;
             if ("answer" in data && typeof data.answer === "string") {
                 setApproval(null);
-                setReviewResult(data.answer);
+                text = data.answer;
             } else if ("partial" in data && isPartialReview(data.partial)) {
                 setApproval(null);
-                setReviewResult(data.partial.message);
+                text = data.partial.message;
             } else if ("approval" in data && isApproval(data.approval)) {
                 setApproval(data.approval);
-                setReviewResult(null);
+                text = "This annotation is waiting for your approval.";
             } else {
                 throw new Error("Invalid response from approval");
             }
+            runtime.thread.append({
+                role: "assistant",
+                content: [{type: "text", text}],
+                metadata: {custom: {sources, metrics: getMetrics(data)}},
+                startRun: false,
+            });
         } catch (error) {
             setError(error instanceof Error ? error.message : "The approval request failed");
         } finally {
@@ -145,6 +213,12 @@ function Chat() {
                                             {message.role === "user"
                                                 ? <MessagePrimitive.Parts />
                                                 : <MessagePrimitive.Parts components={{Text: MarkdownText}} />}
+                                            {message.role === "assistant" && (
+                                                <Sources sources={getSources(message.metadata.custom)} />
+                                            )}
+                                            {message.role === "assistant" && (
+                                                <ExecutionMetrics metrics={getMetrics(message.metadata.custom)} />
+                                            )}
                                         </div>
                                     </MessagePrimitive.Root>
                                 )}
@@ -160,17 +234,19 @@ function Chat() {
                                     <h2 id="approval-heading">Approval required</h2>
                                     <p>{approval.description}</p>
                                     <blockquote>{approval.args.annotation}</blockquote>
+                                    {approval.blockedByGuardrail && (
+                                        <p role="alert">This action contains sensitive content and cannot be approved. Reject it to continue.</p>
+                                    )}
                                     <div className="approval-actions">
                                         <button disabled={reviewing} onClick={() => void decideApproval("reject")}>
                                             Reject
                                         </button>
-                                        <button disabled={reviewing} onClick={() => void decideApproval("approve")}>
+                                        <button disabled={reviewing || approval.blockedByGuardrail} onClick={() => void decideApproval("approve")}>
                                             {reviewing ? "Processing..." : "Approve and save"}
                                         </button>
                                     </div>
                                 </section>
                             )}
-                            {reviewResult && <p className="review-result" role="status">{reviewResult}</p>}
                             <ComposerPrimitive.Root className="composer">
                                 <ComposerPrimitive.Input aria-label="Message" placeholder="Send a message..." />
                                 <div className="composer-actions">
@@ -194,6 +270,7 @@ function isApproval(value: unknown): value is Approval {
     return "approvalId" in value && typeof value.approvalId === "string"
         && "toolName" in value && value.toolName === "save_annotation"
         && "description" in value && typeof value.description === "string"
+        && (!("blockedByGuardrail" in value) || typeof value.blockedByGuardrail === "boolean")
         && "args" in value && typeof value.args === "object" && value.args !== null
         && "annotation" in value.args && typeof value.args.annotation === "string";
 }
