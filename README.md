@@ -38,9 +38,27 @@ and estimated costs. Token prices in `src/config.ts` are placeholders and must
 be updated to reflect the model's actual prices. The report does not include
 embedding or evaluation-judge costs.
 
+## Chat interface
+
+The assistant-ui chat replaces fixed prompts with interactive conversations.
+Its local Fastify API accepts both text and structured LangChain text blocks.
+Start the local API and UI in separate terminals:
+
+```bash
+npm run ui:api
+npm run ui:dev
+```
+
+Open `http://127.0.0.1:5173`. The server retains each conversation in memory;
+**New conversation** starts a separate thread. Conversations are lost when the
+API restarts or the page is reloaded. Responses are returned after the agent
+finishes; streaming and tool-call visualization are not enabled. The API and
+development UI bind to localhost and are intended for local use only, not as
+an authenticated production deployment. API keys stay on the server.
+
 ## Project commands
 
-Use Node.js 22 or later. Configure the model and its credentials before running
+Use Node.js 22.12 or later. Configure the model and its credentials before running
 the agent. The configured model is in `src/config.ts`; environment variables
 can be supplied in a local `.env` file. `OPENAI_API_KEY` is required for the
 OpenAI embedding model and DeepEval's default judge. Embedding the documents,
@@ -60,9 +78,14 @@ model and relevant configuration; otherwise the LanceDB tool reports an error.
 | --- | --- |
 | `npm install` | Install project dependencies. |
 | `npm run dev` | Run the memory and three retrieval examples from TypeScript. |
+| `npm run ui:api` | Start the local chat API on port 3001. |
+| `npm run ui:dev` | Start the chat UI on port 5173; requires the API. |
+| `npm run ui:build` | Build the chat UI into `ui/dist/`. |
+| `npm run ui:preview` | Preview the built UI on port 4173; requires the API. |
+| `npm run ui:check` | Type-check the chat UI. |
 | `npm run build` | Compile the application into `dist/`. |
 | `npm start` | Run the compiled application; build it first. |
 | `npm run check` | Type-check the application without emitting files. |
 | `npx tsc -p tsconfig.tests.json` | Type-check the application and tests. |
-| `npm test` | Test memory and retrieval, including a temporary LanceDB database, with fake models and no API calls. |
+| `npm test` | Test memory, retrieval, and the local chat API with fake models and no API calls. |
 | `npm run test:eval` | Run DeepEval against the real agent, embeddings, and judge; fails when an answer, retrieval, or metric fails. Results can vary between runs. |

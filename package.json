@@ -8,8 +8,13 @@
     "dev": "tsx src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
+    "ui:api": "tsx src/server/index.ts",
+    "ui:dev": "vite ui --config ui/vite.config.ts",
+    "ui:build": "vite build ui --config ui/vite.config.ts",
+    "ui:preview": "vite preview ui --config ui/vite.config.ts",
+    "ui:check": "tsc -p ui/tsconfig.json",
     "check": "tsc --noEmit",
-    "test": "node --import tsx --test tests/memory.test.ts tests/retrieval.test.ts tests/lancedb.test.ts",
+    "test": "node --import tsx --test tests/memory.test.ts tests/retrieval.test.ts tests/lancedb.test.ts tests/server.test.ts",
     "test:eval": "node --import tsx --test tests/evaluation.deepeval.ts"
   },
   "keywords": [],
@@ -19,15 +24,24 @@
     "@langchain/core": "^1.5.1",
     "@langchain/openai": "^1.8.5",
     "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
     "deepeval": "^0.9.26",
     "langchain": "^1.6.8",
     "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
   },
   "dependencies": {
+    "@assistant-ui/react": "^0.15.38",
+    "@assistant-ui/react-markdown": "^0.14.26",
     "@lancedb/lancedb": "^0.42.0",
     "@langchain/classic": "^1.0.62",
     "dotenv": "^18.0.10",
+    "fastify": "^5.12.8",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "zod": "^4.6.7"
   }
 }

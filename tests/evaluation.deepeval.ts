@@ -12,6 +12,7 @@ import * as z from "zod";
 
 import {agent} from "../src/agent/agent.js";
 import {ask} from "../src/agent/conversation.js";
+import {getAgentAnswer} from "../src/server/agent-response.js";
 
 test("DeepEval evaluates each multiplication independently", {timeout: 300_000}, async () => {
     const dataset = new EvaluationDataset({
@@ -38,8 +39,7 @@ test("DeepEval evaluates each multiplication independently", {timeout: 300_000},
                 metadata: {team: "support"},
             }),
         ]);
-        const answer = result.messages.at(-1)?.content;
-        assert.ok(typeof answer === "string", "The agent must return a text answer");
+        const answer = getAgentAnswer(result.messages);
         assert.match(answer, new RegExp(`\\b${golden.expectedOutput}\\b`));
     }
 
@@ -99,8 +99,7 @@ test("DeepEval evaluates retrieved context and grounded answers", {timeout: 300_
         const documents = documentsSchema.parse(JSON.parse(toolMessage.content));
         assert.equal(documents[0].id, example.expectedDocumentId, "The relevant document must rank first");
 
-        const answer = result.messages.at(-1)?.content;
-        assert.ok(typeof answer === "string", "The agent must return a text answer");
+        const answer = getAgentAnswer(result.messages);
         const testCase = new LLMTestCase({
             input: example.input,
             actualOutput: answer,
