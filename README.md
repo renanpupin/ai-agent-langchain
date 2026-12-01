@@ -42,6 +42,9 @@ embedding or evaluation-judge costs.
 
 The assistant-ui chat replaces fixed prompts with interactive conversations.
 Its local Fastify API accepts both text and structured LangChain text blocks.
+
+![Math Agent chat showing explanations of multiplication and the distributive property](docs/images/math-agent-chat.png)
+
 Start the local API and UI in separate terminals:
 
 ```bash
