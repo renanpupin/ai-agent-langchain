@@ -174,3 +174,15 @@ test("a tool execution failure is reported once without logging the error", asyn
     assert.equal(events.filter(event => event.event === "tool.failed").length, 1);
     assert.doesNotMatch(JSON.stringify(events), /private|retrieval-call/);
 });
+
+test("structured evaluator tool calls are not counted as agent tool requests", () => {
+    const events: ChatEvent[] = [];
+    const logger = createChatEvents(event => events.push(event));
+    const output = {generations: [[{text: "", message: new AIMessage({
+        content: "", tool_calls: [{name: "evaluation_schema", args: {}, id: "schema", type: "tool_call"}],
+    })}]]};
+    logger.callbacks[0].handleLLMEnd(output, "evaluation", undefined, ["purpose:rag-evaluation"]);
+    assert.equal(events.length, 0);
+    logger.callbacks[0].handleLLMEnd(output, "agent");
+    assert.equal(events.filter(event => event.event === "tool.requested").length, 1);
+});

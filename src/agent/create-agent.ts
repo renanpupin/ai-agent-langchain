@@ -13,6 +13,7 @@ import {createGuardrails} from "./guardrails.js";
 import {createContextWindow} from "./context-window.js";
 import {retrieveMathKnowledgeTool} from "./tools/retrieve-math-knowledge.js";
 import {retrieveMathAgenticallyTool} from "./tools/retrieve-math-agentically.js";
+import {createModelReviewedRetrievalTool} from "./tools/retrieve-math-with-review.js";
 import {createRetrieveMathSemanticallyTool} from "./tools/retrieve-math-semantically.js";
 import {createRetrieveMathFromLanceDBTool} from "./tools/retrieve-math-from-lancedb.js";
 
@@ -36,6 +37,7 @@ export function createMathAgent(
             createSaveAnnotationTool(annotations),
             retrieveMathKnowledgeTool,
             retrieveMathAgenticallyTool,
+            createModelReviewedRetrievalTool(model),
             createRetrieveMathSemanticallyTool(embeddingProvider),
             createRetrieveMathFromLanceDBTool(embeddingProvider, lanceOptions.path, lanceOptions.embeddingModelId),
         ],

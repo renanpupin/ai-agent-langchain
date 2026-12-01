@@ -15,7 +15,7 @@
     "ui:preview": "vite preview ui --config ui/vite.config.ts",
     "ui:check": "tsc -p ui/tsconfig.json",
     "check": "tsc --noEmit",
-    "test": "node --import tsx --test tests/memory.test.ts tests/retrieval.test.ts tests/lancedb.test.ts tests/server.test.ts tests/hitl.test.ts tests/guardrails.test.ts tests/chat-events.test.ts tests/content-guardrails.test.ts tests/chat-sources.test.ts tests/context-window.test.ts tests/regression.eval.test.ts tests/run-metrics.test.ts tests/structured-output.test.ts tests/agentic-rag.test.ts",
+    "test": "node --import tsx --test tests/memory.test.ts tests/retrieval.test.ts tests/lancedb.test.ts tests/server.test.ts tests/hitl.test.ts tests/guardrails.test.ts tests/chat-events.test.ts tests/content-guardrails.test.ts tests/chat-sources.test.ts tests/context-window.test.ts tests/regression.eval.test.ts tests/run-metrics.test.ts tests/structured-output.test.ts tests/agentic-rag.test.ts tests/rag-workflow.test.ts tests/reviewed-retrieval.test.ts tests/rag-openai-schema.test.ts",
     "test:regression": "node --import tsx --test tests/regression.eval.test.ts",
     "test:eval": "node --import tsx --test tests/evaluation.deepeval.ts"
   },
@@ -40,6 +40,7 @@
     "@assistant-ui/react-markdown": "^0.14.26",
     "@lancedb/lancedb": "^0.42.0",
     "@langchain/classic": "^1.0.62",
+    "@langchain/langgraph": "^1.7.5",
     "dotenv": "^18.0.10",
     "fastify": "^5.12.8",
     "react": "^19.3.1",

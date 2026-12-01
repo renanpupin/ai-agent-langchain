@@ -21,7 +21,7 @@ type EventSink = (event: ChatEvent) => void;
 
 const knownTools = new Set([
     "multiply", "save_annotation", "retrieve_math_knowledge",
-    "retrieve_math_semantically", "retrieve_math_from_lancedb", "retrieve_math_agentically",
+    "retrieve_math_semantically", "retrieve_math_from_lancedb", "retrieve_math_agentically", "retrieve_math_with_review",
 ]);
 const safeToolName = (name: string) => knownTools.has(name) ? name : "unknown";
 const isLimit = (error: unknown) => error instanceof Error && (
@@ -47,7 +47,8 @@ export function createChatEvents(sink: EventSink = event => console.info(JSON.st
             super({_awaitHandler: true});
         }
 
-        override handleLLMEnd(output: LLMResult) {
+        override handleLLMEnd(output: LLMResult, _runId: string, _parent?: string, tags?: string[]) {
+            if (tags?.includes("purpose:rag-evaluation")) return;
             for (const generations of output.generations) {
                 for (const generation of generations) {
                     if (!("message" in generation) || !isBaseMessage(generation.message) || !isAIMessage(generation.message)) continue;

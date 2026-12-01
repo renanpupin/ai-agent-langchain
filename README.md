@@ -13,7 +13,7 @@ The project brings together these concepts:
 - **Tracing:** The DeepEval LangChain callback captures agent execution traces
   during evaluations, including model and tool interactions. The multiplication
   tool also adds operation metadata to the current span when tracing is active.
-- **Retrieval-augmented generation (RAG):** Four tools search the same local
+- **Retrieval-augmented generation (RAG):** Five tools search the same local
   math reference documents before the agent explains a concept.
   `retrieve_math_knowledge` matches predefined keywords without embedding API
   calls; it cannot find paraphrases that lack those keywords.
@@ -28,6 +28,8 @@ The project brings together these concepts:
   first request and uses cosine similarity with the same threshold.
   `retrieve_math_agentically` evaluates keyword-search coverage and optionally
   reformulates once; see [Agentic RAG](docs/agentic-rag.md) for limitations.
+  `retrieve_math_with_review` uses a LangGraph workflow and a model to assess
+  document relevance, then optionally reformulates and searches again.
   References are separate from conversation memory.
 - **Evaluations:** DeepEval evaluates independent test cases using task
   completion, step efficiency, and plan adherence metrics. RAG evaluations
@@ -148,6 +150,28 @@ deterministic coverage heuristic and can reformulate once. Its sources appear
 under the response. The model may choose a different tool; inspect the terminal
 events to confirm which tool ran. This is not a model-based relevance judge;
 see [Agentic RAG](docs/agentic-rag.md) for the behavior and limitations.
+
+### LangGraph workflow with model evaluation
+
+Ask the chat: **“Use the model-reviewed LangGraph RAG workflow to explain how
+multiplication expands brackets.”** The agent can choose
+`retrieve_math_with_review`, which runs `search → evaluate → reformulate →
+search → evaluate → finish` as needed, with at most two searches. The model
+assesses relevance and sufficiency using a validated structured response; it
+can also propose a new query. The terminal prints `rag.workflow_finished`
+with the visited steps, stop reason and status without logging the question.
+The source list contains only returned documents judged relevant. `partial`
+and `not_found` must not be treated as sufficient evidence.
+
+This tool uses the local keyword index; the existing deterministic agentic
+tool, semantic search and LanceDB remain separate for comparison. Model
+judgments can be wrong, and the graph cannot guarantee factual correctness or
+faithfulness. It makes up to two evaluation calls and one reformulation call
+per tool invocation, in addition to the agent's own model calls. These calls
+can incur costs and appear in execution metrics, but are **not** counted by the
+agent's model-call middleware limit. The tool-call limit still applies. The
+model and query are sent to the configured provider, and tracing providers
+may capture their contents. See [Agentic RAG](docs/agentic-rag.md) for details.
 
 ### Regression evaluations
 

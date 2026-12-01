@@ -2,11 +2,12 @@ import {BaseCallbackHandler} from "@langchain/core/callbacks/base";
 import {isToolMessage} from "@langchain/core/messages";
 import type {Serialized} from "@langchain/core/load/serializable";
 import * as z from "zod";
+import {REVIEWED_RETRIEVAL_TOOL_NAME} from "../agent/tools/retrieve-math-with-review.js";
 
 export type RetrievalSource = {id: string; title: string};
 
 const retrievalTools = new Set([
-    "retrieve_math_knowledge", "retrieve_math_semantically", "retrieve_math_from_lancedb", "retrieve_math_agentically",
+    "retrieve_math_knowledge", "retrieve_math_semantically", "retrieve_math_from_lancedb", "retrieve_math_agentically", REVIEWED_RETRIEVAL_TOOL_NAME,
 ]);
 const documentsSchema = z.array(z.object({
     id: z.string().min(1),
@@ -15,7 +16,7 @@ const documentsSchema = z.array(z.object({
 }));
 
 export function createRetrievalSources() {
-    const runs = new Set<string>();
+    const runs = new Map<string, string>();
     const sources = new Map<string, RetrievalSource>();
 
     class RetrievalCallbacks extends BaseCallbackHandler {
@@ -26,11 +27,14 @@ export function createRetrievalSources() {
         }
 
         override handleToolStart(tool: Serialized, _input: string, runId: string, _parent?: string, _tags?: string[], _metadata?: Record<string, unknown>, runName?: string) {
-            if (retrievalTools.has(runName ?? tool.id.at(-1) ?? "")) runs.add(runId);
+            const name = runName ?? tool.id.at(-1) ?? "";
+            if (retrievalTools.has(name)) runs.set(runId, name);
         }
 
         override handleToolEnd(output: unknown, runId: string) {
-            if (!runs.delete(runId)) return;
+            const name = runs.get(runId);
+            if (!name) return;
+            runs.delete(runId);
             if (isToolMessage(output) && output.status === "error") return;
             const content = isToolMessage(output) ? output.content : output;
             if (content === "No matching math reference documents found.") return;
@@ -39,12 +43,22 @@ export function createRetrievalSources() {
                 return;
             }
             try {
-                const documents = documentsSchema.safeParse(JSON.parse(content));
-                if (!documents.success) {
+                const decoded: unknown = JSON.parse(content);
+                const reviewed = z.object({
+                    status: z.enum(["sufficient", "partial", "not_found"]),
+                    documents: documentsSchema,
+                    searches: z.number().int().min(1).max(2),
+                }).strict();
+                const parsed = name === REVIEWED_RETRIEVAL_TOOL_NAME
+                    ? reviewed.safeParse(decoded) : documentsSchema.safeParse(decoded);
+                const documents = parsed.success
+                    ? (Array.isArray(parsed.data) ? parsed.data : parsed.data.documents)
+                    : undefined;
+                if (!documents) {
                     console.error(JSON.stringify({event: "retrieval.sources_invalid"}));
                     return;
                 }
-                for (const {id, title} of documents.data) {
+                for (const {id, title} of documents) {
                     if (!sources.has(id)) sources.set(id, {id, title});
                 }
             } catch {
