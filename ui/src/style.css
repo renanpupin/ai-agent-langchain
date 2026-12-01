@@ -46,6 +46,15 @@ h1 { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight
 .composer-actions svg { width: 18px; height: 18px; }
 small { display: block; text-align: center; color: #a3a3a3; font-size: 11px; margin-top: 12px; }
 .error { color: #b42318; font-size: 13px; }
+.approval { margin: 0 0 12px; padding: 14px; border: 1px solid #e5e5e5; border-radius: 14px; background: #fafafa; }
+.approval h2 { margin: 0 0 6px; font-size: 14px; }
+.approval p, .review-result { color: #525252; font-size: 13px; line-height: 1.5; }
+.approval blockquote { margin: 10px 0 14px; padding-left: 12px; border-left: 2px solid #d4d4d4; color: #262626; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
+.approval-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.approval-actions button { padding: 8px 12px; border: 1px solid #d4d4d4; border-radius: 8px; background: #fff; color: #262626; font-size: 13px; font-weight: 500; }
+.approval-actions button:last-child { border-color: #171717; background: #171717; color: #fff; }
+.approval-actions button:disabled { opacity: .55; cursor: default; }
+.review-result { margin: 0 0 12px; }
 @media (max-width: 600px) {
     header { padding: 0 16px; }
     .thread-content { padding: 16px 16px 12px; }

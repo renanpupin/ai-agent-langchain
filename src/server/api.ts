@@ -2,16 +2,51 @@ import {randomUUID} from "node:crypto";
 import Fastify from "fastify";
 import * as z from "zod";
 
+const reviewSchema = z.object({
+    sessionId: z.uuid(),
+    approvalId: z.uuid(),
+    decision: z.enum(["approve", "reject"]),
+}).strict();
+
 const requestSchema = z.object({
     sessionId: z.uuid(),
     message: z.string().trim().min(1).max(4000),
 }).strict();
 
-type ChatHandler = (message: string, sessionId: string) => Promise<string>;
+export interface AgentApproval {
+    interruptId: string;
+    toolCallId: string;
+    toolName: string;
+    args: Record<string, unknown>;
+    description: string;
+}
 
-export function createChatServer(chat: ChatHandler) {
+export type AgentOutcome =
+    | {kind: "answer"; answer: string}
+    | {kind: "partial"; saved: boolean; message: string}
+    | ({kind: "approval"} & AgentApproval);
+
+type HandlerResult = string | AgentOutcome;
+type ChatHandler = (message: string, sessionId: string) => Promise<HandlerResult>;
+type ReviewHandler = (
+    sessionId: string,
+    approval: AgentApproval,
+    decision: "approve" | "reject",
+) => Promise<HandlerResult>;
+
+export function createChatServer(chat: ChatHandler, review?: ReviewHandler) {
     const server = Fastify({bodyLimit: 16_384});
-    const sessions = new Map<string, boolean>();
+    const sessions = new Map<string, {
+        busy: boolean;
+        pending?: {
+            approvalId: string;
+            interruptId: string;
+            toolCallId: string;
+            toolName: string;
+            args: Record<string, unknown>;
+            description: string;
+        };
+    }>();
 
     server.addHook("onRequest", async (request, reply) => {
         const host = request.headers.host ?? "";
@@ -25,9 +60,39 @@ export function createChatServer(chat: ChatHandler) {
 
     server.post("/api/sessions", async (_request, reply) => {
         const sessionId = randomUUID();
-        sessions.set(sessionId, false);
+        sessions.set(sessionId, {busy: false});
         return reply.code(201).send({sessionId});
     });
+
+    const presentOutcome = (
+        sessionId: string,
+        result: HandlerResult,
+    ) => {
+        const state = sessions.get(sessionId);
+        if (!state) throw new Error("Session disappeared while processing a request");
+        const outcome: AgentOutcome = typeof result === "string" ? {kind: "answer", answer: result} : result;
+        if (outcome.kind === "answer") {
+            state.pending = undefined;
+            return {answer: outcome.answer};
+        }
+        if (outcome.kind === "partial") {
+            state.pending = undefined;
+            return {partial: {saved: outcome.saved, message: outcome.message}};
+        }
+        if (!outcome.interruptId || !outcome.toolCallId || !outcome.toolName || !outcome.description) {
+            throw new Error("Agent returned an incomplete approval request");
+        }
+        const approvalId = randomUUID();
+        state.pending = {...outcome, approvalId};
+        return {
+            approval: {
+                approvalId,
+                toolName: outcome.toolName,
+                args: outcome.args,
+                description: outcome.description,
+            },
+        };
+    };
 
     server.post("/api/chat", async (request, reply) => {
         const parsed = requestSchema.safeParse(request.body);
@@ -38,18 +103,57 @@ export function createChatServer(chat: ChatHandler) {
         if (!sessions.has(sessionId)) {
             return reply.code(404).send({error: "Session not found; start a new conversation"});
         }
-        if (sessions.get(sessionId)) {
+        const session = sessions.get(sessionId);
+        if (!session) {
+            return reply.code(404).send({error: "Session not found; start a new conversation"});
+        }
+        if (session.busy) {
             return reply.code(409).send({error: "Another message is already being processed"});
         }
-        sessions.set(sessionId, true);
+        if (session.pending) {
+            return reply.code(409).send({error: "Resolve the pending approval before sending another message"});
+        }
+        session.busy = true;
         try {
-            return {answer: await chat(message, sessionId)};
+            return presentOutcome(sessionId, await chat(message, sessionId));
         } catch (error) {
             request.log.error({err: error}, "Agent request failed");
             console.error("Agent request failed:", error);
             return reply.code(500).send({error: "Agent request failed; check the server logs"});
         } finally {
-            sessions.set(sessionId, false);
+            session.busy = false;
+        }
+    });
+
+    server.post("/api/review", async (request, reply) => {
+        const parsed = reviewSchema.safeParse(request.body);
+        if (!parsed.success) {
+            return reply.code(400).send({error: "Invalid approval request"});
+        }
+        const {sessionId, approvalId, decision} = parsed.data;
+        const session = sessions.get(sessionId);
+        if (!session) {
+            return reply.code(404).send({error: "Session not found; start a new conversation"});
+        }
+        if (session.busy) {
+            return reply.code(409).send({error: "Another request is already being processed"});
+        }
+        if (!session.pending || session.pending.approvalId !== approvalId) {
+            return reply.code(409).send({error: "Approval is no longer pending"});
+        }
+        if (!review) {
+            return reply.code(503).send({error: "Approval handling is unavailable"});
+        }
+        session.busy = true;
+        try {
+            const {approvalId: _approvalId, ...approval} = session.pending;
+            return presentOutcome(sessionId, await review(sessionId, approval, decision));
+        } catch (error) {
+            request.log.error({err: error}, "Agent approval failed");
+            console.error("Agent approval failed:", error);
+            return reply.code(500).send({error: "Agent approval failed; check the server logs"});
+        } finally {
+            session.busy = false;
         }
     });
 

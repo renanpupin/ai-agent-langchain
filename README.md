@@ -59,6 +59,28 @@ finishes; streaming and tool-call visualization are not enabled. The API and
 development UI bind to localhost and are intended for local use only, not as
 an authenticated production deployment. API keys stay on the server.
 
+### Tool activity and guardrails
+
+The API terminal prints JSON events for each chat or approval execution, grouped
+by a fresh `executionId`. `tool.requested` means the model proposed a call;
+`tool.started` and `tool.completed` show actual execution. A
+`tool.validation_rejected` event means a proposed `multiply` call failed its
+schema validation before execution. `tool.failed` reports other tool errors,
+and `run.limit_reached` reports model or tool-call limits. A `run.finished`
+event includes the outcome and the number of proposed calls. Approval resumes
+have their own execution ID and record the review decision; they do not replay
+previous proposals.
+
+To check the multiplication guardrail, run the API in a terminal and ask the
+chat to multiply `1000000001` by `2`. If the model proposes the tool call with
+that operand, look for `tool.validation_rejected` for `multiply`. If no tool
+call is proposed, the model may answer directly and the tool's guardrail was
+not exercised; the numerical answer alone does not demonstrate enforcement.
+Events are shown in the **API terminal**, not in the chat interface, and arrive
+as execution progresses. They omit prompts, responses, tool arguments, tool
+outputs, session IDs, and error details. Other existing error logs and tracing
+systems may still include sensitive information; protect their output separately.
+
 ## Project commands
 
 Use Node.js 22.12 or later. Configure the model and its credentials before running
