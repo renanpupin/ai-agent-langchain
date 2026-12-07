@@ -3,11 +3,12 @@ import {isToolMessage} from "@langchain/core/messages";
 import type {Serialized} from "@langchain/core/load/serializable";
 import * as z from "zod";
 import {REVIEWED_RETRIEVAL_TOOL_NAME} from "../agent/tools/retrieve-math-with-review.js";
+import {DOCUMENT_RETRIEVAL_TOOL_NAME} from "../agent/tools/retrieve-documents.js";
 
 export type RetrievalSource = {id: string; title: string};
 
 const retrievalTools = new Set([
-    "retrieve_math_knowledge", "retrieve_math_semantically", "retrieve_math_from_lancedb", "retrieve_math_agentically", REVIEWED_RETRIEVAL_TOOL_NAME,
+    "retrieve_math_knowledge", "retrieve_math_semantically", "retrieve_math_from_lancedb", "retrieve_math_agentically", REVIEWED_RETRIEVAL_TOOL_NAME, DOCUMENT_RETRIEVAL_TOOL_NAME,
 ]);
 const documentsSchema = z.array(z.object({
     id: z.string().min(1),
@@ -37,7 +38,7 @@ export function createRetrievalSources() {
             runs.delete(runId);
             if (isToolMessage(output) && output.status === "error") return;
             const content = isToolMessage(output) ? output.content : output;
-            if (content === "No matching math reference documents found.") return;
+            if (content === "No matching math reference documents found." || content === "No matching ingested documents found.") return;
             if (typeof content !== "string") {
                 console.error(JSON.stringify({event: "retrieval.sources_invalid"}));
                 return;
@@ -47,7 +48,7 @@ export function createRetrievalSources() {
                 const reviewed = z.object({
                     status: z.enum(["sufficient", "partial", "not_found"]),
                     documents: documentsSchema,
-                    searches: z.number().int().min(1).max(2),
+                    searches: z.number().int().min(1),
                 }).strict();
                 const parsed = name === REVIEWED_RETRIEVAL_TOOL_NAME
                     ? reviewed.safeParse(decoded) : documentsSchema.safeParse(decoded);

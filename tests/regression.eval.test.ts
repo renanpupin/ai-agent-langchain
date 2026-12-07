@@ -16,6 +16,7 @@ import {createChatEvents, type ChatEvent} from "../src/reporting/chat-events.js"
 import {getAgentOutcome, resumeAgentReview} from "../src/server/agent-review.js";
 import {createChatServer} from "../src/server/api.js";
 import {FakeMathEmbeddings} from "./fake-embeddings.js";
+import "./rag-regression.eval.test.js";
 
 type PlannedCall = {name: string; args: Record<string, unknown>};
 

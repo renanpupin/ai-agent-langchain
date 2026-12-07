@@ -13,7 +13,7 @@ The project brings together these concepts:
 - **Tracing:** The DeepEval LangChain callback captures agent execution traces
   during evaluations, including model and tool interactions. The multiplication
   tool also adds operation metadata to the current span when tracing is active.
-- **Retrieval-augmented generation (RAG):** Five tools search the same local
+- **Retrieval-augmented generation (RAG):** Several tools search local
   math reference documents before the agent explains a concept.
   `retrieve_math_knowledge` matches predefined keywords without embedding API
   calls; it cannot find paraphrases that lack those keywords.
@@ -30,6 +30,7 @@ The project brings together these concepts:
   reformulates once; see [Agentic RAG](docs/agentic-rag.md) for limitations.
   `retrieve_math_with_review` uses a LangGraph workflow and a model to assess
   document relevance, then optionally reformulates and searches again.
+  `retrieve_documents` searches explicitly ingested `.txt` and `.md` files.
   References are separate from conversation memory.
 - **Evaluations:** DeepEval evaluates independent test cases using task
   completion, step efficiency, and plan adherence metrics. RAG evaluations
@@ -49,6 +50,55 @@ Its local Fastify API accepts both text and structured LangChain text blocks.
 
 ![Math Agent chat showing explanations of multiplication and the distributive property](docs/images/math-agent-chat.png)
 
+### Architecture
+
+The diagram complements the screenshot: the browser talks only to the local
+API, while model and embedding requests are made by the server.
+
+<!-- Keep both diagrams in sync with the implementation when architecture or agent flow changes. -->
+```mermaid
+flowchart LR
+    User[User] --> UI[assistant-ui chat]
+    UI -->|chat and review| API[Fastify API]
+    API -->|input and output checks| Agent[LangChain agent]
+    Agent <--> Memory[LangGraph in-memory checkpoints]
+    Agent --> Tools[Tools: math, annotations, retrieval]
+    Tools --> References[Math references]
+    Files[Local text and Markdown files] -->|explicit ingestion and chunking| Vectors[Local LanceDB vector index]
+    Tools --> Vectors
+    Tools --> RAG[Model-reviewed LangGraph RAG]
+    RAG --> References
+    RAG --> Vectors
+    Vectors --> Embeddings[Configured embedding provider]
+    RAG --> Model[Configured language model]
+    Agent --> Model
+    Agent -->|approval request| API
+    API -->|answer, sources, activity and metrics| UI
+```
+
+### Agent and reviewed retrieval flow
+
+```mermaid
+flowchart TD
+    Input[User message] --> Guard[Input guardrail]
+    Guard --> Agent[Agent selects an action]
+    Agent -->|math or other tool| Tool[Run tool]
+    Tool --> Agent
+    Agent -->|reviewed retrieval| Search[Search references]
+    Search --> Evaluate[Evaluate relevance and sufficiency]
+    Evaluate -->|sufficient| Result[Return status and relevant sources]
+    Evaluate -->|insufficient and retry available| Reformulate[Reformulate query]
+    Reformulate -->|new query| Search
+    Reformulate -->|repeated query| EvidenceReview
+    Evaluate -->|partial or not found| EvidenceReview[Human reviews incomplete evidence]
+    EvidenceReview -->|approve or reject| Result
+    Result --> Agent
+    Agent -->|annotation| Review[Human approval or rejection]
+    Review --> Agent
+    Agent --> Output[Output guardrail]
+    Output --> Chat[Chat answer, sources and activity]
+```
+
 Start the local API and UI in separate terminals:
 
 ```bash
@@ -59,9 +109,10 @@ npm run ui:dev
 Open `http://127.0.0.1:5173`. The server retains each conversation in memory;
 **New conversation** starts a separate thread. Conversations are lost when the
 API restarts or the page is reloaded. Responses are returned after the agent
-finishes; streaming and tool-call visualization are not enabled. The API and
-development UI bind to localhost and are intended for local use only, not as
-an authenticated production deployment. API keys stay on the server.
+finishes; streaming is not enabled. Reviewed RAG workflow steps are displayed
+with the response. The API and development UI bind to localhost and are
+intended for local use only, not as an authenticated production deployment.
+API keys stay on the server.
 
 ### Retrieved sources
 
@@ -94,10 +145,13 @@ chat to multiply `1000000001` by `2`. If the model proposes the tool call with
 that operand, look for `tool.validation_rejected` for `multiply`. If no tool
 call is proposed, the model may answer directly and the tool's guardrail was
 not exercised; the numerical answer alone does not demonstrate enforcement.
-Events are shown in the **API terminal**, not in the chat interface, and arrive
-as execution progresses. They omit prompts, responses, tool arguments, tool
-outputs, session IDs, and error details. Other existing error logs and tracing
-systems may still include sensitive information; protect their output separately.
+These tool events are shown in the **API terminal** as execution progresses.
+Reviewed RAG steps are also displayed in the chat after execution, with
+per-step latency and estimated model cost when available. They omit queries
+and document content. The terminal events omit prompts, responses, tool
+arguments, tool outputs, session IDs, and error details. Other existing error
+logs and tracing systems may still include sensitive information; protect
+their output separately.
 
 ### Chat input and output guardrails
 
@@ -161,10 +215,18 @@ assesses relevance and sufficiency using a validated structured response; it
 can also propose a new query. The terminal prints `rag.workflow_finished`
 with the visited steps, stop reason and status without logging the question.
 The source list contains only returned documents judged relevant. `partial`
-and `not_found` must not be treated as sufficient evidence.
+and `not_found` trigger a human review in the chat and must not be treated as
+sufficient evidence. Approval retains the incomplete evidence but does not
+make it sufficient; rejection removes it. After either decision the API returns
+a conservative notice rather than a substantive answer. See
+[human review](docs/human-in-the-loop.md#reviewing-incomplete-agentic-rag-evidence).
 
-This tool uses the local keyword index; the existing deterministic agentic
-tool, semantic search and LanceDB remain separate for comparison. Model
+When an ingested document index is available, the workflow first searches it
+semantically on each attempt. If there are no matching chunks or no populated
+index, it searches the math references by keyword instead. Index and embedding
+errors are surfaced; they do not trigger a silent fallback. The existing
+deterministic agentic tool, semantic search and LanceDB remain separate for
+comparison. Model
 judgments can be wrong, and the graph cannot guarantee factual correctness or
 faithfulness. It makes up to two evaluation calls and one reformulation call
 per tool invocation, in addition to the agent's own model calls. These calls
@@ -173,12 +235,25 @@ agent's model-call middleware limit. The tool-call limit still applies. The
 model and query are sent to the configured provider, and tracing providers
 may capture their contents. See [Agentic RAG](docs/agentic-rag.md) for details.
 
+### Ingesting local documents
+
+Put UTF-8 `.txt` or `.md` files in a directory and run
+`npm run rag:ingest -- ./my-documents`. The command chunks and indexes them in
+local LanceDB; ask the agent to search the ingested documents afterward.
+Indexing sends text to the configured embedding provider, and searches send
+queries to that provider; these calls can incur costs. Re-run ingestion after
+changing files. See [RAG with local files](docs/rag-documentos.md) for
+supported formats, privacy, fallback behavior and index management.
+
 ### Regression evaluations
 
 `npm run test:regression` runs a deterministic offline suite and prints results
 by category. It covers tool wiring, validation, keyword and semantic retrieval,
 API guardrails, and HITL approval and rejection using a scripted model and fake
-embeddings. It does **not** evaluate real-model tool selection or answer quality.
+embeddings. Reviewed RAG cases also report retrieval precision and recall and
+literal support for scripted answer claims. They do **not** evaluate real-model
+tool selection, relevance judgments or answer quality; see
+[Agentic RAG](docs/agentic-rag.md#offline-regression-evaluation) for details.
 `npm run test:eval` runs the separate DeepEval evaluations against real models;
 it requires credentials and may incur costs.
 
@@ -241,6 +316,7 @@ model and relevant configuration; otherwise the LanceDB tool reports an error.
 | `npm install` | Install project dependencies. |
 | `npm run dev` | Run the memory and three retrieval examples from TypeScript. |
 | `npm run structured -- "question"` | Run an agent question and print a validated structured answer. |
+| `npm run rag:ingest -- <directory>` | Index local UTF-8 text and Markdown files for retrieval. |
 | `npm run ui:api` | Start the local chat API on port 3001. |
 | `npm run ui:dev` | Start the chat UI on port 5173; requires the API. |
 | `npm run ui:build` | Build the chat UI into `ui/dist/`. |

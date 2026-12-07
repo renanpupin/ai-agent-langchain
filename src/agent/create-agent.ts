@@ -16,6 +16,7 @@ import {retrieveMathAgenticallyTool} from "./tools/retrieve-math-agentically.js"
 import {createModelReviewedRetrievalTool} from "./tools/retrieve-math-with-review.js";
 import {createRetrieveMathSemanticallyTool} from "./tools/retrieve-math-semantically.js";
 import {createRetrieveMathFromLanceDBTool} from "./tools/retrieve-math-from-lancedb.js";
+import {createRetrieveDocumentsTool} from "./tools/retrieve-documents.js";
 
 const AGENT_RECURSION_LIMIT = 100;
 
@@ -37,9 +38,14 @@ export function createMathAgent(
             createSaveAnnotationTool(annotations),
             retrieveMathKnowledgeTool,
             retrieveMathAgenticallyTool,
-            createModelReviewedRetrievalTool(model),
+            createModelReviewedRetrievalTool(model, lanceOptions.embeddingModelId ? {
+                embeddings: embeddingProvider,
+                databasePath: lanceOptions.path,
+                embeddingModelId: lanceOptions.embeddingModelId,
+            } : undefined),
             createRetrieveMathSemanticallyTool(embeddingProvider),
             createRetrieveMathFromLanceDBTool(embeddingProvider, lanceOptions.path, lanceOptions.embeddingModelId),
+            createRetrieveDocumentsTool(embeddingProvider, lanceOptions.path, lanceOptions.embeddingModelId),
         ],
         systemPrompt: SYSTEM_PROMPT,
         middleware: [

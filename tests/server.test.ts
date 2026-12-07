@@ -4,6 +4,8 @@ import {AIMessage, HumanMessage} from "@langchain/core/messages";
 
 import {createChatServer} from "../src/server/api.js";
 import {getAgentAnswer} from "../src/server/agent-response.js";
+import {DocumentIndexError} from "../src/agent/knowledge/document-errors.js";
+import {RagWorkflowError} from "../src/agent/rag/types.js";
 
 test("extracts text from string and content-block responses", () => {
     assert.equal(getAgentAnswer([new AIMessage("48")]), "48");
@@ -155,6 +157,40 @@ test("review API reports an already-saved side effect when response generation i
         },
     });
     assert.equal((await post("/api/chat", {sessionId, message: "continue"})).status, 200);
+});
+
+test("review failures expose safe structured diagnostics, not raw errors", async t => {
+        const secret = "private-user@example.com /private/path";
+        const server = createChatServer(async () => ({
+            kind: "approval", interruptId: "i", toolCallId: "call", toolName: "save_annotation",
+            args: {annotation: "note"}, description: "review",
+        }), async () => {
+            throw new RagWorkflowError("search", secret, {
+                cause: new DocumentIndexError("embed_query", {cause: new Error(secret)}),
+            });
+        });
+        t.after(() => server.close());
+        const request = (url: string, payload: object) =>
+            server.inject({method: "POST", url, headers: {host: "localhost"}, payload});
+        const {sessionId} = (await request("/api/sessions", {})).json();
+        const {approval} = (await request("/api/chat", {sessionId, message: "save"})).json();
+        const original = console.error;
+        const logs: string[] = [];
+        console.error = (...args: unknown[]) => { logs.push(args.join(" ")); };
+        try {
+            const response = await request("/api/review", {sessionId, approvalId: approval.approvalId, decision: "reject"});
+            const body = response.json();
+            assert.equal(response.statusCode, 500);
+            assert.equal(body.code, "document_index");
+            assert.equal(body.stage, "embed_query");
+            assert.ok(logs.some(log => {
+                const event = JSON.parse(log);
+                return event.operation === "review" && event.reference === body.reference && event.ragStep === "search";
+            }));
+            assert.doesNotMatch(JSON.stringify({body, logs}), /private-user|private\/path/);
+        } finally {
+            console.error = original;
+        }
 });
 
 test("input guardrail blocks detected emails and cards before invoking the agent", async t => {

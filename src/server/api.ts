@@ -5,6 +5,10 @@ import {annotationInputSchema, SAVE_ANNOTATION_TOOL_NAME} from "../agent/tools/s
 import {detectSensitiveContent, redactSensitiveContent} from "./content-guardrails.js";
 import type {RetrievalSource} from "./retrieval-sources.js";
 import type {RunMetrics} from "../reporting/run-metrics.js";
+import type {RagStepEvent} from "../reporting/rag-events.js";
+import {ragReviewInterruptSchema} from "../agent/rag/human-review.js";
+import {REVIEWED_RETRIEVAL_TOOL_NAME} from "../agent/tools/retrieve-math-with-review.js";
+import {safeErrorDiagnostic} from "../reporting/safe-error.js";
 
 const reviewSchema = z.object({
     sessionId: z.uuid(),
@@ -29,7 +33,7 @@ export type AgentOutcome = (
     | {kind: "answer"; answer: string}
     | {kind: "partial"; saved: boolean; message: string}
     | ({kind: "approval"} & AgentApproval)
-) & {sources?: RetrievalSource[]; metrics?: RunMetrics};
+) & {sources?: RetrievalSource[]; metrics?: RunMetrics; ragSteps?: RagStepEvent[]};
 
 type HandlerResult = string | AgentOutcome;
 type ChatHandler = (message: string, sessionId: string) => Promise<HandlerResult>;
@@ -43,6 +47,7 @@ export function createChatServer(chat: ChatHandler, review?: ReviewHandler) {
     const server = Fastify({bodyLimit: 16_384});
     const sessions = new Map<string, {
         busy: boolean;
+        ragDecision?: "approve" | "reject";
         pending?: {
             approvalId: string;
             interruptId: string;
@@ -53,6 +58,18 @@ export function createChatServer(chat: ChatHandler, review?: ReviewHandler) {
             blockedByGuardrail?: boolean;
         };
     }>();
+    const reportFailure = (operation: "chat" | "review", error: unknown) => {
+        const reference = randomUUID();
+        const diagnostic = safeErrorDiagnostic(error);
+        console.error(JSON.stringify({event: "agent.request_failed", operation, reference, ...diagnostic}));
+        const detail = diagnostic.category === "document_index"
+            ? diagnostic.stage === "embedding_model_mismatch"
+                ? "Document index model mismatch; reindex the documents."
+                : "Document index or embedding operation failed."
+            : diagnostic.category === "rag_workflow" ? "RAG workflow failed." : "Agent request failed.";
+        return {error: `${detail} Reference: ${reference}`, code: diagnostic.category,
+            ...(diagnostic.stage ? {stage: diagnostic.stage} : {}), reference};
+    };
 
     server.addHook("onRequest", async (request, reply) => {
         const host = request.headers.host ?? "";
@@ -87,30 +104,60 @@ export function createChatServer(chat: ChatHandler, review?: ReviewHandler) {
             id: protectOutput(id),
             title: protectOutput(title),
         }));
-        const sourceField = sources?.length ? {sources} : {};
+        const sourceField = sources?.length && state.ragDecision !== "reject" ? {sources} : {};
         const metricsField = outcome.metrics ? {metrics: outcome.metrics} : {};
+        const ragField = outcome.ragSteps?.length ? {ragSteps: outcome.ragSteps} : {};
         if (outcome.kind === "answer") {
             state.pending = undefined;
-            return {answer: protectOutput(outcome.answer), ...sourceField, ...metricsField};
+            const answer = state.ragDecision === "reject"
+                ? "The retrieved evidence was rejected. No answer based on it is available."
+                : state.ragDecision === "approve"
+                    ? "The reviewed retrieval did not produce sufficient evidence to answer. Approval did not change that assessment."
+                    : outcome.answer;
+            state.ragDecision = undefined;
+            return {answer: protectOutput(answer), ...sourceField, ...metricsField, ...ragField};
         }
         if (outcome.kind === "partial") {
             state.pending = undefined;
-            return {partial: {saved: outcome.saved, message: protectOutput(outcome.message)}, ...sourceField, ...metricsField};
+            state.ragDecision = undefined;
+            return {partial: {saved: outcome.saved, message: protectOutput(outcome.message)}, ...sourceField, ...metricsField, ...ragField};
         }
         if (!outcome.interruptId || !outcome.toolCallId || !outcome.toolName || !outcome.description) {
             throw new Error("Agent returned an incomplete approval request");
         }
-        if (outcome.toolName !== SAVE_ANNOTATION_TOOL_NAME) {
+        if (outcome.toolName !== SAVE_ANNOTATION_TOOL_NAME && outcome.toolName !== REVIEWED_RETRIEVAL_TOOL_NAME) {
             throw new Error("Agent returned an unsupported approval request");
         }
-        const approvalArgs = annotationInputSchema.parse(outcome.args);
         const description = redactSensitiveContent(outcome.description);
-        const annotation = redactSensitiveContent(approvalArgs.annotation);
-        const blockedByGuardrail = description.types.length > 0 || annotation.types.length > 0;
+        const detectedTypes = new Set(description.types);
+        const redact = (value: string) => {
+            const redacted = redactSensitiveContent(value);
+            for (const type of redacted.types) detectedTypes.add(type);
+            return redacted.text;
+        };
+        let approvalArgs: Record<string, unknown>;
+        if (outcome.toolName === SAVE_ANNOTATION_TOOL_NAME) {
+            const parsed = annotationInputSchema.parse(outcome.args);
+            approvalArgs = {...parsed, annotation: redact(parsed.annotation)};
+        } else {
+            const parsed = ragReviewInterruptSchema.parse(outcome.args);
+            if (parsed.toolCallId !== outcome.toolCallId) throw new Error("Mismatched RAG review");
+            approvalArgs = {
+                status: parsed.status,
+                documents: parsed.documents.map(document => ({
+                    id: redact(document.id),
+                    content: redact(document.content),
+                    ...(document.title === undefined ? {} : {title: redact(document.title)}),
+                    ...(document.source === undefined ? {} : {source: redact(document.source)}),
+                    ...(document.chunk === undefined ? {} : {chunk: document.chunk}),
+                })),
+            };
+        }
+        const blockedByGuardrail = detectedTypes.size > 0;
         if (blockedByGuardrail) {
             console.info(JSON.stringify({
                 event: "guardrail.approval_blocked",
-                types: [...new Set([...description.types, ...annotation.types])],
+                types: [...detectedTypes],
             }));
         }
         const approvalId = randomUUID();
@@ -122,12 +169,13 @@ export function createChatServer(chat: ChatHandler, review?: ReviewHandler) {
             approval: {
                 approvalId,
                 toolName: outcome.toolName,
-                args: {...approvalArgs, annotation: annotation.text},
+                args: approvalArgs,
                 description: description.text,
                 ...(blockedByGuardrail ? {blockedByGuardrail: true} : {}),
             },
             ...sourceField,
             ...metricsField,
+            ...ragField,
         };
     };
 
@@ -161,9 +209,7 @@ export function createChatServer(chat: ChatHandler, review?: ReviewHandler) {
         try {
             return presentOutcome(sessionId, await chat(message, sessionId));
         } catch (error) {
-            request.log.error({err: error}, "Agent request failed");
-            console.error("Agent request failed:", error);
-            return reply.code(500).send({error: "Agent request failed; check the server logs"});
+            return reply.code(500).send(reportFailure("chat", error));
         } finally {
             session.busy = false;
         }
@@ -194,11 +240,12 @@ export function createChatServer(chat: ChatHandler, review?: ReviewHandler) {
         session.busy = true;
         try {
             const {approvalId: _approvalId, blockedByGuardrail: _blockedByGuardrail, ...approval} = session.pending;
+            if (approval.toolName === REVIEWED_RETRIEVAL_TOOL_NAME) {
+                session.ragDecision = session.ragDecision === "reject" || decision === "reject" ? "reject" : "approve";
+            }
             return presentOutcome(sessionId, await review(sessionId, approval, decision));
         } catch (error) {
-            request.log.error({err: error}, "Agent approval failed");
-            console.error("Agent approval failed:", error);
-            return reply.code(500).send({error: "Agent approval failed; check the server logs"});
+            return reply.code(500).send(reportFailure("review", error));
         } finally {
             session.busy = false;
         }

@@ -15,11 +15,21 @@ import "./style.css";
 
 type Approval = {
     approvalId: string;
-    toolName: string;
-    args: {annotation: string};
     description: string;
     blockedByGuardrail?: boolean;
-};
+} & (
+    | {toolName: "save_annotation"; args: {annotation: string}}
+    | {toolName: "retrieve_math_with_review"; args: {
+        status: "partial" | "not_found";
+        documents: {id: string; title?: string; content: string; source?: string; chunk?: number}[];
+    }}
+);
+
+function approvalMessage(approval: Approval) {
+    return approval.toolName === "save_annotation"
+        ? "This annotation is waiting for your approval."
+        : "The incomplete retrieval is waiting for your review.";
+}
 type Source = {id: string; title: string};
 type Metrics = {
     durationMs: number;
@@ -29,6 +39,49 @@ type Metrics = {
     outputTokens: number | null;
     estimatedCostUsd: number | null;
 };
+type RagStep = {
+    step: "search" | "evaluate" | "reformulate";
+    attempt: number;
+    outcome: "completed" | "failed";
+    durationMs: number;
+    modelCalls: number;
+    measuredModelCalls: number;
+    estimatedCostUsd: number | null;
+};
+
+function getRagSteps(data: object): RagStep[] {
+    if (!("ragSteps" in data) || !Array.isArray(data.ragSteps)) return [];
+    return data.ragSteps.filter((item: unknown): item is RagStep => {
+        if (typeof item !== "object" || item === null) return false;
+        const step = item as RagStep;
+        return ["search", "evaluate", "reformulate"].includes(step.step)
+            && ["completed", "failed"].includes(step.outcome)
+            && Number.isInteger(step.attempt) && step.attempt > 0
+            && Number.isFinite(step.durationMs) && step.durationMs >= 0
+            && Number.isInteger(step.modelCalls) && step.modelCalls >= 0
+            && Number.isInteger(step.measuredModelCalls) && step.measuredModelCalls >= 0
+            && step.measuredModelCalls <= step.modelCalls
+            && (step.estimatedCostUsd === null || (Number.isFinite(step.estimatedCostUsd) && step.estimatedCostUsd >= 0));
+    });
+}
+
+function RagSteps({steps}: {steps: RagStep[]}) {
+    if (!steps.length) return null;
+    const labels = {search: "Search", evaluate: "Evaluation", reformulate: "Reformulation"};
+    return (
+        <section className="rag-steps" aria-label="Agentic RAG workflow">
+            <strong>Agentic RAG workflow</strong>
+            <ol>{steps.map((step, index) => (
+                <li key={index}>
+                    {labels[step.step]} · attempt {step.attempt} · {step.outcome} · {(step.durationMs / 1000).toFixed(2)} s
+                    {" · "}Estimated model cost: {step.estimatedCostUsd === null ? "unavailable" : `$${step.estimatedCostUsd.toFixed(8)}`}
+                    {step.measuredModelCalls < step.modelCalls ? " (usage incomplete)" : ""}
+                </li>
+            ))}</ol>
+            <span>Costs exclude embeddings and use configured model prices.</span>
+        </section>
+    );
+}
 
 function getMetrics(data: object): Metrics | null {
     if (!("metrics" in data) || typeof data.metrics !== "object" || data.metrics === null) return null;
@@ -132,13 +185,13 @@ function Chat() {
                     throw new Error("Invalid response from the agent");
                 }
                 if ("answer" in data && typeof data.answer === "string") {
-                    return {content: [{type: "text", text: data.answer}], metadata: {custom: {sources: getSources(data), metrics: getMetrics(data)}}};
+                    return {content: [{type: "text", text: data.answer}], metadata: {custom: {sources: getSources(data), metrics: getMetrics(data), ragSteps: getRagSteps(data)}}};
                 }
                 if ("approval" in data && isApproval(data.approval)) {
                     setApproval(data.approval);
                     return {
-                        content: [{type: "text", text: "This annotation is waiting for your approval."}],
-                        metadata: {custom: {sources: getSources(data), metrics: getMetrics(data)}},
+                        content: [{type: "text", text: approvalMessage(data.approval)}],
+                        metadata: {custom: {sources: getSources(data), metrics: getMetrics(data), ragSteps: getRagSteps(data)}},
                     };
                 }
                 throw new Error("Invalid response from the agent");
@@ -175,14 +228,14 @@ function Chat() {
                 text = data.partial.message;
             } else if ("approval" in data && isApproval(data.approval)) {
                 setApproval(data.approval);
-                text = "This annotation is waiting for your approval.";
+                text = approvalMessage(data.approval);
             } else {
                 throw new Error("Invalid response from approval");
             }
             runtime.thread.append({
                 role: "assistant",
                 content: [{type: "text", text}],
-                metadata: {custom: {sources, metrics: getMetrics(data)}},
+                metadata: {custom: {sources, metrics: getMetrics(data), ragSteps: getRagSteps(data)}},
                 startRun: false,
             });
         } catch (error) {
@@ -219,6 +272,9 @@ function Chat() {
                                             {message.role === "assistant" && (
                                                 <ExecutionMetrics metrics={getMetrics(message.metadata.custom)} />
                                             )}
+                                            {message.role === "assistant" && (
+                                                <RagSteps steps={getRagSteps(message.metadata.custom)} />
+                                            )}
                                         </div>
                                     </MessagePrimitive.Root>
                                 )}
@@ -233,7 +289,21 @@ function Chat() {
                                 <section className="approval" aria-labelledby="approval-heading">
                                     <h2 id="approval-heading">Approval required</h2>
                                     <p>{approval.description}</p>
-                                    <blockquote>{approval.args.annotation}</blockquote>
+                                    {approval.toolName === "save_annotation"
+                                        ? <blockquote>{approval.args.annotation}</blockquote>
+                                        : <>
+                                            <p>Retrieval status: {approval.args.status}. Approval does not make the evidence sufficient.</p>
+                                            {approval.args.documents.length === 0
+                                                ? <p>No relevant evidence was found.</p>
+                                                : <ul>{approval.args.documents.map((document, index) => (
+                                                    <li key={`${document.id}-${index}`}>
+                                                        <strong>{document.title ?? document.id}</strong>
+                                                        {document.source && <div>{document.source}</div>}
+                                                        {document.chunk !== undefined && <div>Chunk {document.chunk}</div>}
+                                                        <blockquote>{document.content}</blockquote>
+                                                    </li>
+                                                ))}</ul>}
+                                        </>}
                                     {approval.blockedByGuardrail && (
                                         <p role="alert">This action contains sensitive content and cannot be approved. Reject it to continue.</p>
                                     )}
@@ -242,7 +312,7 @@ function Chat() {
                                             Reject
                                         </button>
                                         <button disabled={reviewing || approval.blockedByGuardrail} onClick={() => void decideApproval("approve")}>
-                                            {reviewing ? "Processing..." : "Approve and save"}
+                                            {reviewing ? "Processing..." : approval.toolName === "save_annotation" ? "Approve and save" : "Approve review"}
                                         </button>
                                     </div>
                                 </section>
@@ -267,12 +337,24 @@ function Chat() {
 
 function isApproval(value: unknown): value is Approval {
     if (typeof value !== "object" || value === null) return false;
-    return "approvalId" in value && typeof value.approvalId === "string"
-        && "toolName" in value && value.toolName === "save_annotation"
-        && "description" in value && typeof value.description === "string"
-        && (!("blockedByGuardrail" in value) || typeof value.blockedByGuardrail === "boolean")
-        && "args" in value && typeof value.args === "object" && value.args !== null
-        && "annotation" in value.args && typeof value.args.annotation === "string";
+    if (!("approvalId" in value) || typeof value.approvalId !== "string"
+        || !("toolName" in value) || !("description" in value) || typeof value.description !== "string"
+        || ("blockedByGuardrail" in value && typeof value.blockedByGuardrail !== "boolean")
+        || !("args" in value) || typeof value.args !== "object" || value.args === null) return false;
+    if (value.toolName === "save_annotation") {
+        return "annotation" in value.args && typeof value.args.annotation === "string";
+    }
+    if (value.toolName !== "retrieve_math_with_review"
+        || !("status" in value.args) || !["partial", "not_found"].includes(String(value.args.status))
+        || !("documents" in value.args) || !Array.isArray(value.args.documents)) return false;
+    return value.args.documents.every((document: unknown) =>
+        typeof document === "object" && document !== null
+        && "id" in document && typeof document.id === "string"
+        && "content" in document && typeof document.content === "string"
+        && (!("title" in document) || typeof document.title === "string")
+        && (!("source" in document) || typeof document.source === "string")
+        && (!("chunk" in document) || (typeof document.chunk === "number"
+            && Number.isInteger(document.chunk) && document.chunk > 0)));
 }
 
 function isPartialReview(value: unknown): value is {saved: boolean; message: string} {

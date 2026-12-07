@@ -1,6 +1,10 @@
 import type {RunnableConfig} from "@langchain/core/runnables";
+import {CallbackManager} from "@langchain/core/callbacks/manager";
+import {dispatchCustomEvent} from "@langchain/core/callbacks/dispatch";
 import {Annotation, END, START, StateGraph} from "@langchain/langgraph";
 
+import {RAG_STEP_EVENT} from "../../reporting/rag-events.js";
+import {createRunMetrics} from "../../reporting/run-metrics.js";
 import {isolateConfig} from "./config.js";
 import {
     RagWorkflowError,
@@ -32,6 +36,34 @@ const State = Annotation.Root({
 });
 
 type RagState = typeof State.State;
+
+function observedNode<T>(
+    step: "search" | "evaluate" | "reformulate",
+    run: (state: RagState, config?: RunnableConfig) => Promise<T>,
+) {
+    return async (state: RagState, config?: RunnableConfig): Promise<T> => {
+        const metrics = createRunMetrics();
+        const callbacks = CallbackManager.configure(config?.callbacks)?.copy(metrics.callbacks, true)
+            ?? CallbackManager.configure(metrics.callbacks);
+        let outcome: "completed" | "failed" = "completed";
+        try {
+            return await run(state, {...config, callbacks});
+        } catch (error) {
+            outcome = "failed";
+            throw error;
+        } finally {
+            const {durationMs, modelCalls, measuredModelCalls, estimatedCostUsd} = metrics.getMetrics();
+            try {
+                await dispatchCustomEvent(RAG_STEP_EVENT, {
+                    step, attempt: step === "search" ? state.attempt + 1 : state.attempt,
+                    outcome, durationMs, modelCalls, measuredModelCalls, estimatedCostUsd,
+                }, config);
+            } catch {
+                console.warn(JSON.stringify({event: "rag.step_event_dispatch_failed", step}));
+            }
+        }
+    };
+}
 
 function normalizeQuery(value: unknown, maxLength: number, step: "input" | "reformulate"): string {
     if (typeof value !== "string") throw new RagWorkflowError(step, "query must be a string");
@@ -100,7 +132,7 @@ export function createRagWorkflow(deps: RagWorkflowDeps, options: RagWorkflowOpt
     const maxReturned = positiveInt("maxReturnedDocuments", options.maxReturnedDocuments, DEFAULTS.maxReturnedDocuments);
 
     const graph = new StateGraph(State)
-        .addNode("search", async (state: RagState, config?: RunnableConfig) => {
+        .addNode("search", observedNode("search", async (state: RagState, config?: RunnableConfig) => {
             const attempt = state.attempt + 1;
             const found = await guard("search", () => deps.search(state.query, isolateConfig(config)));
             const documents = sanitizeDocuments(found, maxPerSearch);
@@ -116,8 +148,8 @@ export function createRagWorkflow(deps: RagWorkflowDeps, options: RagWorkflowOpt
                     detail: `${documents.length} documents, ${fresh.length} new`,
                 }],
             };
-        })
-        .addNode("evaluate", async (state: RagState, config?: RunnableConfig) => {
+        }))
+        .addNode("evaluate", observedNode("evaluate", async (state: RagState, config?: RunnableConfig) => {
             if (!state.pending.length) {
                 const evaluation: RagEvaluation = {assessments: [], sufficient: false, feedback: "The search returned no new documents."};
                 return {
@@ -148,8 +180,8 @@ export function createRagWorkflow(deps: RagWorkflowDeps, options: RagWorkflowOpt
                     detail: `${accepted.length}/${state.pending.length} relevant, sufficient=${sufficient}`,
                 }],
             };
-        })
-        .addNode("reformulate", async (state: RagState, config?: RunnableConfig) => {
+        }))
+        .addNode("reformulate", observedNode("reformulate", async (state: RagState, config?: RunnableConfig) => {
             const raw = await guard("reformulate", () => deps.reformulate({
                 question: state.question,
                 previousQueries: state.queries,
@@ -167,7 +199,7 @@ export function createRagWorkflow(deps: RagWorkflowDeps, options: RagWorkflowOpt
                 query,
                 trace: [{step: "reformulate" as const, attempt: state.attempt, query, detail: "new query"}],
             };
-        })
+        }))
         .addNode("finish", (state: RagState) => {
             const stopReason = state.stopReason ?? "max_searches";
             return {

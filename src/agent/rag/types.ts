@@ -7,6 +7,8 @@ export type RagDocument = {
     title?: string;
     /** Origin of the document (URL, file, ...). Reported only when the document is returned. */
     source?: string;
+    /** One-based chunk number for ingested documents, when available. */
+    chunk?: number;
 };
 
 export type RagSearch = (query: string, config?: RunnableConfig) => Promise<RagDocument[]> | RagDocument[];
