@@ -6,6 +6,21 @@ Coloque arquivos UTF-8 `.txt` ou `.md` em um diretório e execute:
 npm run rag:ingest -- ./meus-documentos
 ```
 
+Este repositório inclui um corpus de demonstração em
+`examples/rag-documents/`. Para indexá-lo, execute:
+
+```sh
+npm run rag:ingest -- ./examples/rag-documents
+```
+
+Depois, peça no chat para pesquisar, por exemplo, “Como expandir
+`3 × (4 + 2)`?”, “Como resolver `3x + 5 = 20`?” ou “Como dividir
+`2/3` por `4/5`?”. Confira os nomes dos arquivos e trechos exibidos como
+fontes. Para testar revisão humana, pergunte algo que os arquivos não
+respondem, por exemplo, sobre números primos; a revisão de evidências
+incompletas pode ocorrer. Os resultados variam conforme embeddings, limiar e
+avaliação do modelo.
+
 O comando percorre subdiretórios, ignora links simbólicos e outros formatos,
 divide o texto em trechos de até 1.000 caracteres Unicode, com sobreposição de
 200, e cria um índice LanceDB em `.lancedb`. PDFs, DOCX, imagens e OCR não são

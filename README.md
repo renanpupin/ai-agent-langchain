@@ -240,6 +240,9 @@ may capture their contents. See [Agentic RAG](docs/agentic-rag.md) for details.
 Put UTF-8 `.txt` or `.md` files in a directory and run
 `npm run rag:ingest -- ./my-documents`. The command chunks and indexes them in
 local LanceDB; ask the agent to search the ingested documents afterward.
+For a ready-to-use sample corpus and suggested questions, see
+[`examples/rag-documents/`](examples/rag-documents/) and
+[the walkthrough](docs/rag-documentos.md).
 Indexing sends text to the configured embedding provider, and searches send
 queries to that provider; these calls can incur costs. Re-run ingestion after
 changing files. See [RAG with local files](docs/rag-documentos.md) for
