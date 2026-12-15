@@ -46,6 +46,33 @@ embedding or evaluation-judge costs.
 For an explanation of the architecture, concepts, workflow, and design
 principles, see [Architecture, concepts, and principles](docs/architecture-and-concepts.md).
 
+### Concepts at a glance
+
+| Concept | Why it is used |
+|---|---|
+| **LangChain agent** | Combines a language model, instructions, and tools to decide how to handle a request. |
+| **Tool calling** | Lets the model propose specific operations that application code validates and executes. |
+| **Zod schemas** | Validate tool arguments and structured outputs before the application accepts them. |
+| **LangGraph** | Orchestrates explicit workflow steps, decisions, resumptions, and interruptions. |
+| **Conversation memory (`MemorySaver`)** | Keeps state per conversation while the process runs; it is currently lost when the API restarts. |
+| **Context window** | Limits how much recent conversation is sent to the model on each turn. |
+| **Keyword RAG** | Retrieves local references without making embedding calls. |
+| **Semantic RAG and embeddings** | Finds related passages even when a query uses different wording. |
+| **Ingestion and chunking** | Prepares `.txt` and `.md` files as searchable passages while retaining source and chunk information. |
+| **LanceDB** | Stores vectors locally and supports semantic search across restarts. |
+| **Agentic RAG** | Assesses retrieval coverage and can reformulate a query to search again. |
+| **Model-based relevance assessment** | Judges whether retrieved documents appear relevant and sufficient, without proving factual correctness. |
+| **Visible sources** | Shows which documents were retrieved so readers can inspect the evidence. |
+| **Human-in-the-loop (HITL)** | Pauses annotation writes or incomplete-evidence flows for an explicit human decision. |
+| **Input and output guardrails** | Block or redact certain sensitive data and help constrain invalid arguments and excessive calls. |
+| **Structured output** | Produces a validated, predictable response shape for downstream use. |
+| **Callbacks and events** | Expose workflow steps and tool outcomes instead of inferring execution only from the final answer. |
+| **Execution metrics** | Track latency, token usage, and estimated cost when provider data is available. |
+| **Offline regression evaluations** | Repeatedly test retrieval and integration behavior with scripted cases and no live model calls. |
+| **DeepEval with live models** | Evaluates semantic quality using real model calls, which can vary and incur costs. |
+| **Fastify API and assistant-ui** | Separate the chat interface from agent execution and keep provider credentials on the server. |
+| **Provenance and uncertainty** | Avoid treating retrieved documents or a `sufficient` judgment as proof that an answer is correct. |
+
 ## Chat interface
 
 The assistant-ui chat replaces fixed prompts with interactive conversations.
@@ -65,72 +92,72 @@ runtime calls or data flow; dashed arrows show telemetry.
 flowchart TB
     User([User])
 
-    subgraph Presentation["Presentation layer"]
-        UI["assistant-ui<br/>Chat, sources, RAG steps<br/>Approval and rejection"]
+    subgraph Client["Client"]
+        UI["assistant-ui chat"]
     end
 
-    subgraph Server["Application boundary · Fastify on localhost"]
-        API["Chat API<br/>Session routing · review tokens"]
-        InputGuard["Input guardrail<br/>Email and card detection"]
-        OutputGuard["Output guardrail<br/>Redaction before response"]
+    subgraph Server["API boundary - Fastify on localhost"]
+        API["Chat API"]
+        InputGuard["Input guardrail"]
+        OutputGuard["Output guardrail"]
         API --> InputGuard
         OutputGuard --> API
     end
 
-    subgraph AgentLayer["Agent orchestration · LangChain / LangGraph"]
-        Agent["Math agent<br/>Tool selection · response generation"]
-        Middleware["Middleware<br/>Argument validation · call limits<br/>Six-turn context window"]
-        Checkpointer[("MemorySaver<br/>Thread state · HITL resume<br/>In-memory only")]
+    subgraph AgentLayer["Agent orchestration - LangChain and LangGraph"]
+        Agent["Math agent"]
+        Middleware["Middleware - validation, limits, context window"]
+        Checkpointer[("MemorySaver - in-memory thread state")]
         Agent --- Middleware
         Agent <--> Checkpointer
     end
 
-    subgraph ToolLayer["Tool layer"]
-        MathTool["multiply<br/>Deterministic calculation"]
-        AnnotationTool["save_annotation<br/>Requires approval"]
+    subgraph ToolLayer["Tools"]
+        MathTool["multiply - deterministic calculation"]
+        AnnotationTool["save_annotation - requires approval"]
         KeywordTool["Keyword retrieval"]
         SemanticTool["Semantic retrieval"]
-        ReviewedTool["retrieve_math_with_review<br/>Bounded LangGraph workflow"]
-        FilesTool["retrieve_documents<br/>Explicitly ingested files"]
+        ReviewedTool["retrieve_math_with_review"]
+        FilesTool["retrieve_documents"]
     end
 
     subgraph Retrieval["Reviewed RAG workflow"]
         Search["Search"]
-        Assess["Model assesses<br/>relevance and sufficiency"]
+        Assess["Model assesses relevance and sufficiency"]
         Rewrite["Reformulate query"]
         Status{"Status"}
         Search --> Assess
-        Assess -->|insufficient · retry available| Rewrite
+        Assess -->|insufficient and retry available| Rewrite
         Rewrite --> Search
         Assess --> Status
         Status -->|sufficient| Accepted["Relevant evidence"]
         Status -->|partial or not_found| Review["Human review interrupt"]
-        Review -->|approve · status unchanged| Accepted
-        Review -->|reject · remove evidence| Rejected["Rejected evidence"]
+        Review -->|approve, status unchanged| Accepted
+        Review -->|reject, remove evidence| Rejected["Rejected evidence"]
     end
 
     subgraph DataLayer["Local data"]
         MathDocs[("Math reference corpus")]
         SourceFiles["UTF-8 .txt and .md files"]
-        Ingestion["Explicit ingestion<br/>Chunking and embeddings"]
-        VectorDB[("LanceDB<br/>Local vector index")]
-        AnnotationStore[("AnnotationStore<br/>In-memory")]
+        Ingestion["Explicit ingestion - chunking and embeddings"]
+        VectorDB[("LanceDB - local vector index")]
+        AnnotationStore[("AnnotationStore - in-memory")]
         SourceFiles --> Ingestion --> VectorDB
     end
 
-    subgraph Providers["Configured external providers"]
-        ChatModel["Chat model<br/>Agent and RAG evaluator"]
+    subgraph Providers["Configured providers"]
+        ChatModel["Chat model - agent and RAG evaluator"]
         EmbedModel["Embedding model"]
     end
 
-    subgraph Telemetry["Execution observability"]
-        Metrics["Run metrics<br/>Latency · token usage · estimated cost"]
-        Events["Structured events<br/>Agent, tool and RAG steps"]
-        Eval["Offline regressions<br/>Scripted models · labeled cases"]
+    subgraph Telemetry["Observability and evaluation"]
+        Metrics["Run metrics - latency, tokens, estimated cost"]
+        Events["Structured agent, tool, and RAG events"]
+        Eval["Offline regression tests"]
     end
 
     User --> UI
-    UI -->|chat / review request| API
+    UI -->|chat or review request| API
     InputGuard --> Agent
     Agent <--> ChatModel
     Agent --> MathTool
@@ -157,19 +184,19 @@ flowchart TB
     Accepted --> ReviewedTool
     Rejected --> ReviewedTool
     Agent --> OutputGuard
-    API -->|answer · sources · metrics| UI
+    API -->|answer, sources, metrics| UI
     Review -. pending decision .-> API
-    API -. approval / rejection .-> Review
+    API -. approval or rejection .-> Review
     Agent -. callbacks .-> Metrics
     Agent -. callbacks .-> Events
     Eval -. verifies deterministic wiring .-> Agent
 
-    classDef boundary fill:#e8f1ff,stroke:#2563eb,color:#172554
-    classDef orchestration fill:#f3e8ff,stroke:#9333ea,color:#3b0764
-    classDef tool fill:#ecfdf5,stroke:#059669,color:#064e3b
-    classDef data fill:#fff7ed,stroke:#ea580c,color:#7c2d12
-    classDef provider fill:#fef2f2,stroke:#dc2626,color:#7f1d1d
-    classDef observability fill:#f1f5f9,stroke:#475569,color:#0f172a
+    classDef boundary fill:#e8f1ff,stroke:#2563eb,color:#172554;
+    classDef orchestration fill:#f3e8ff,stroke:#9333ea,color:#3b0764;
+    classDef tool fill:#ecfdf5,stroke:#059669,color:#064e3b;
+    classDef data fill:#fff7ed,stroke:#ea580c,color:#7c2d12;
+    classDef provider fill:#fef2f2,stroke:#dc2626,color:#7f1d1d;
+    classDef observability fill:#f1f5f9,stroke:#475569,color:#0f172a;
 
     class UI,API,InputGuard,OutputGuard boundary
     class Agent,Middleware,Checkpointer orchestration
@@ -191,19 +218,30 @@ and do not establish live model quality.
 flowchart TD
     Input[User message] --> Guard[Input guardrail]
     Guard --> Agent[Agent selects an action]
+    Search["Search ingested files, then math references"]
+    Evaluate[Evaluate relevance and sufficiency]
+    Reformulate[Reformulate query]
+    EvidenceReview["Human reviews incomplete evidence"]
+    Result[Return sufficient evidence and sources]
+    Approved["Continue with partial status"]
+    Rejected["Continue without rejected evidence"]
+
     Agent -->|math or other tool| Tool[Run tool]
     Tool --> Agent
-    Agent -->|reviewed retrieval| Search[Search ingested docs, then math references]
-    Search --> Evaluate[Evaluate relevance and sufficiency]
-    Evaluate -->|sufficient| Result[Return status and relevant sources]
-    Evaluate -->|insufficient and retry available| Reformulate[Reformulate query]
+    Agent -->|reviewed retrieval| Search
+    Search --> Evaluate
+    Evaluate -->|sufficient| Result
+    Evaluate -->|retry available| Reformulate
     Reformulate -->|new query| Search
-    Reformulate -->|repeated query| EvidenceReview
-    Evaluate -->|partial or not found| EvidenceReview[Human reviews incomplete evidence]
-    EvidenceReview -->|approve or reject| Result
+    Reformulate -->|same query| EvidenceReview
+    Evaluate -->|partial or not_found| EvidenceReview
+    EvidenceReview -->|approve, status unchanged| Approved
+    EvidenceReview -->|reject, remove evidence| Rejected
     Result --> Agent
-    Agent -->|annotation| Review[Human approval or rejection]
-    Review --> Agent
+    Approved --> Agent
+    Rejected --> Agent
+    Agent -->|annotation| AnnotationReview[Human approves or rejects annotation]
+    AnnotationReview --> Agent
     Agent --> Output[Output guardrail]
     Output --> Chat[Chat answer, sources and activity]
 ```
