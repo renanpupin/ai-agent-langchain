@@ -53,31 +53,137 @@ Its local Fastify API accepts both text and structured LangChain text blocks.
 
 ![Math Agent chat showing explanations of multiplication and the distributive property](docs/images/math-agent-chat.png)
 
-### Architecture
+### Technical architecture
 
-The diagram complements the screenshot: the browser talks only to the local
-API, while model and embedding requests are made by the server.
+The screenshot above shows the user experience; this component view shows
+where each responsibility lives. The browser talks to the local API, while
+model and embedding providers are called from the server. Solid arrows show
+runtime calls or data flow; dashed arrows show telemetry.
 
-<!-- Keep both diagrams in sync with the implementation when architecture or agent flow changes. -->
+<!-- Keep this component diagram and the workflow below aligned with the implementation. -->
 ```mermaid
-flowchart LR
-    User[User] --> UI[assistant-ui chat]
-    UI -->|chat and review| API[Fastify API]
-    API -->|input and output checks| Agent[LangChain agent]
-    Agent <--> Memory[LangGraph in-memory checkpoints]
-    Agent --> Tools[Tools: math, annotations, retrieval]
-    Tools --> References[Math references]
-    Files[Local text and Markdown files] -->|explicit ingestion and chunking| Vectors[Local LanceDB vector index]
-    Tools --> Vectors
-    Tools --> RAG[Model-reviewed LangGraph RAG]
-    RAG --> References
-    RAG --> Vectors
-    Vectors --> Embeddings[Configured embedding provider]
-    RAG --> Model[Configured language model]
-    Agent --> Model
-    Agent -->|approval request| API
-    API -->|answer, sources, activity and metrics| UI
+flowchart TB
+    User([User])
+
+    subgraph Presentation["Presentation layer"]
+        UI["assistant-ui<br/>Chat, sources, RAG steps<br/>Approval and rejection"]
+    end
+
+    subgraph Server["Application boundary · Fastify on localhost"]
+        API["Chat API<br/>Session routing · review tokens"]
+        InputGuard["Input guardrail<br/>Email and card detection"]
+        OutputGuard["Output guardrail<br/>Redaction before response"]
+        API --> InputGuard
+        OutputGuard --> API
+    end
+
+    subgraph AgentLayer["Agent orchestration · LangChain / LangGraph"]
+        Agent["Math agent<br/>Tool selection · response generation"]
+        Middleware["Middleware<br/>Argument validation · call limits<br/>Six-turn context window"]
+        Checkpointer[("MemorySaver<br/>Thread state · HITL resume<br/>In-memory only")]
+        Agent --- Middleware
+        Agent <--> Checkpointer
+    end
+
+    subgraph ToolLayer["Tool layer"]
+        MathTool["multiply<br/>Deterministic calculation"]
+        AnnotationTool["save_annotation<br/>Requires approval"]
+        KeywordTool["Keyword retrieval"]
+        SemanticTool["Semantic retrieval"]
+        ReviewedTool["retrieve_math_with_review<br/>Bounded LangGraph workflow"]
+        FilesTool["retrieve_documents<br/>Explicitly ingested files"]
+    end
+
+    subgraph Retrieval["Reviewed RAG workflow"]
+        Search["Search"]
+        Assess["Model assesses<br/>relevance and sufficiency"]
+        Rewrite["Reformulate query"]
+        Status{"Status"}
+        Search --> Assess
+        Assess -->|insufficient · retry available| Rewrite
+        Rewrite --> Search
+        Assess --> Status
+        Status -->|sufficient| Accepted["Relevant evidence"]
+        Status -->|partial or not_found| Review["Human review interrupt"]
+        Review -->|approve · status unchanged| Accepted
+        Review -->|reject · remove evidence| Rejected["Rejected evidence"]
+    end
+
+    subgraph DataLayer["Local data"]
+        MathDocs[("Math reference corpus")]
+        SourceFiles["UTF-8 .txt and .md files"]
+        Ingestion["Explicit ingestion<br/>Chunking and embeddings"]
+        VectorDB[("LanceDB<br/>Local vector index")]
+        AnnotationStore[("AnnotationStore<br/>In-memory")]
+        SourceFiles --> Ingestion --> VectorDB
+    end
+
+    subgraph Providers["Configured external providers"]
+        ChatModel["Chat model<br/>Agent and RAG evaluator"]
+        EmbedModel["Embedding model"]
+    end
+
+    subgraph Telemetry["Execution observability"]
+        Metrics["Run metrics<br/>Latency · token usage · estimated cost"]
+        Events["Structured events<br/>Agent, tool and RAG steps"]
+        Eval["Offline regressions<br/>Scripted models · labeled cases"]
+    end
+
+    User --> UI
+    UI -->|chat / review request| API
+    InputGuard --> Agent
+    Agent <--> ChatModel
+    Agent --> MathTool
+    Agent --> AnnotationTool
+    Agent --> KeywordTool
+    Agent --> SemanticTool
+    Agent --> ReviewedTool
+    Agent --> FilesTool
+
+    MathTool --> Agent
+    AnnotationTool --> AnnotationStore
+    AnnotationStore --> AnnotationTool
+    KeywordTool --> MathDocs
+    SemanticTool --> MathDocs
+    SemanticTool --> EmbedModel
+    ReviewedTool --> Search
+    FilesTool --> VectorDB
+    Ingestion --> EmbedModel
+    Search --> MathDocs
+    Search --> VectorDB
+    VectorDB --> EmbedModel
+    Assess --> ChatModel
+    Rewrite --> ChatModel
+    Accepted --> ReviewedTool
+    Rejected --> ReviewedTool
+    Agent --> OutputGuard
+    API -->|answer · sources · metrics| UI
+    Review -. pending decision .-> API
+    API -. approval / rejection .-> Review
+    Agent -. callbacks .-> Metrics
+    Agent -. callbacks .-> Events
+    Eval -. verifies deterministic wiring .-> Agent
+
+    classDef boundary fill:#e8f1ff,stroke:#2563eb,color:#172554
+    classDef orchestration fill:#f3e8ff,stroke:#9333ea,color:#3b0764
+    classDef tool fill:#ecfdf5,stroke:#059669,color:#064e3b
+    classDef data fill:#fff7ed,stroke:#ea580c,color:#7c2d12
+    classDef provider fill:#fef2f2,stroke:#dc2626,color:#7f1d1d
+    classDef observability fill:#f1f5f9,stroke:#475569,color:#0f172a
+
+    class UI,API,InputGuard,OutputGuard boundary
+    class Agent,Middleware,Checkpointer orchestration
+    class MathTool,AnnotationTool,KeywordTool,SemanticTool,ReviewedTool,FilesTool tool
+    class MathDocs,SourceFiles,Ingestion,VectorDB,AnnotationStore data
+    class ChatModel,EmbedModel provider
+    class Metrics,Events,Eval observability
 ```
+
+**Reading the diagram:** group boxes are application layers, not deployment
+containers. `MemorySaver` and `AnnotationStore` are in-memory; LanceDB is local
+disk storage. Only the reviewed workflow includes model-based relevance and
+human review for incomplete evidence. Offline evaluations use scripted cases
+and do not establish live model quality.
 
 ### Agent and reviewed retrieval flow
 
@@ -87,7 +193,7 @@ flowchart TD
     Guard --> Agent[Agent selects an action]
     Agent -->|math or other tool| Tool[Run tool]
     Tool --> Agent
-    Agent -->|reviewed retrieval| Search[Search references]
+    Agent -->|reviewed retrieval| Search[Search ingested docs, then math references]
     Search --> Evaluate[Evaluate relevance and sufficiency]
     Evaluate -->|sufficient| Result[Return status and relevant sources]
     Evaluate -->|insufficient and retry available| Reformulate[Reformulate query]
