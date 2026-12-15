@@ -35,7 +35,7 @@ defines its contract, and `config.ts` isolates nested execution configuration.
 The tool adapter connects the retriever, evaluator and reformulator. It searches
 the ingested document index when configured and falls back to math keywords if
 there is no index or no matching chunk; search errors are not hidden. See
-[document RAG configuration](rag-documentos.md) for privacy and fallback details.
+[document RAG configuration](rag-documents.md) for privacy and fallback details.
 
 The graph searches, evaluates previously unseen documents against the original
 question, and either finishes or asks the model to reformulate once. A first

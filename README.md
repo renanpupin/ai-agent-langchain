@@ -43,6 +43,9 @@ and estimated costs. Token prices in `src/config.ts` are placeholders and must
 be updated to reflect the model's actual prices. The report does not include
 embedding or evaluation-judge costs.
 
+For an explanation of the architecture, concepts, workflow, and design
+principles, see [Architecture, concepts, and principles](docs/architecture-and-concepts.md).
+
 ## Chat interface
 
 The assistant-ui chat replaces fixed prompts with interactive conversations.
@@ -242,10 +245,10 @@ Put UTF-8 `.txt` or `.md` files in a directory and run
 local LanceDB; ask the agent to search the ingested documents afterward.
 For a ready-to-use sample corpus and suggested questions, see
 [`examples/rag-documents/`](examples/rag-documents/) and
-[the walkthrough](docs/rag-documentos.md).
+[the walkthrough](docs/rag-documents.md).
 Indexing sends text to the configured embedding provider, and searches send
 queries to that provider; these calls can incur costs. Re-run ingestion after
-changing files. See [RAG with local files](docs/rag-documentos.md) for
+changing files. See [RAG with local files](docs/rag-documents.md) for
 supported formats, privacy, fallback behavior and index management.
 
 ### Regression evaluations
